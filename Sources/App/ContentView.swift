@@ -136,7 +136,8 @@ struct ContentView: View {
             } else {
                 Card { Text(liveNote).foregroundStyle(.secondary) }
             }
-            if live != nil, liveNote != "Hentet fra Workeren." {
+            // Only a problem is worth a line here; no explanations on the front page.
+            if live != nil, !liveNote.isEmpty {
                 Text(liveNote).font(.fig(.footnote)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -487,6 +488,7 @@ struct ContentView: View {
             }
             Section("Om appen") {
                 row("Version", appVersion)
+                row("Lavet af", "rpaasch")
             }
         }
         .refreshable { reload(); await Task { await refreshLive() }.value } // own task: SwiftUI cancels the refresh task when the view redraws
@@ -552,7 +554,7 @@ struct ContentView: View {
     }
 
     private var connectionSection: some View {
-        Section("Forbindelse til Workeren") {
+        Section("Forbindelse") {
             if hasToken {
                 row("Status-token", "gemt ✓")
             }
@@ -641,25 +643,22 @@ struct ContentView: View {
             live = s
             if changed { WidgetCenter.shared.reloadAllTimelines() }
             await DriveEvents.flush()
-            liveNote = "Hentet fra Workeren."
+            liveNote = ""
             if let r = try? await TripsClient.fetch() { trips = r.trips; bands = r.bands ?? []; tripsNote = "" } else { tripsNote = "Kunne ikke hente turene." }
             await GPSRecorder.shared.flushQueue()
             refreshGPSNote()
-            if Date().timeIntervalSince(s.measuredAt) > 1800 && !s.isCharging {
-                liveNote += " Tidspunktet er, hvornår bilen sidst meldte til VW. Det er normalt, når den holder parkeret."
-            }
         } catch {
             // A cancelled request is not a failure; keep what is shown.
             if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
             SharedLog.shared.log("app refresh failed: \(error)", category: "app")
             let why: String = switch (error as? URLError)?.code {
             case .notConnectedToInternet?, .networkConnectionLost?: "ingen forbindelse"
-            case .timedOut?: "Workeren svarede for langsomt"
+            case .timedOut?: "serveren svarede for langsomt"
             default: "fejl – se loggen"
             }
             if let cached: VehicleState = SharedStore.codable(.lastState) {
                 live = cached
-                liveNote = "Kunne ikke hente friske tal (\(why)). Viser sidste kendte måling."
+                liveNote = "Ikke opdateret (\(why))"
             } else {
                 liveNote = "Ingen data endnu (\(why))."
             }
