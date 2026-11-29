@@ -1036,7 +1036,8 @@ async function finishTrip(env, trip, end, fresh = null) {
   // VW's odometer can lag far behind (22 Nov: 10 km reported only after the trip ended). If the
   // battery clearly dropped, take the distance from the iPhone's GPS segments for the same time.
   let odoTo = end.odo;
-  if (km < TRIP_MIN_KM && dSoc >= 0.02) {
+  // SoC comes in whole percent: 0.16 - 0.14 is 0.0199999… in floating point, so allow for that.
+  if (km < TRIP_MIN_KM && dSoc >= 0.015) {
     const g = gpsFor({ start: trip.start.t, end: end.t, km: 0 }, gpsSegs);
     if (g && g.km >= TRIP_MIN_KM) { km = r1(g.km); odoTo = trip.start.odo + km; }
     // The phone's GPS segment is often posted (or visible in KV) only after the trip was closed
