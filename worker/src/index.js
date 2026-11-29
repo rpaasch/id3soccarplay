@@ -834,9 +834,20 @@ async function learnedChargeCurve(env, tempC, warm) {
   return null;
 }
 
+// The CarPlay end of a trip, kept in a key of its own ({ start, at }). trip_current is rewritten on
+// every measurement, and with KV's eventual consistency a measurement handled from a stale copy
+// wrote the trip back without its endAt (29 Nov: four drives with 10-23 min stops became one
+// 72-min trip). Nothing but the /drive events writes this key, so the end cannot be lost.
+async function withEndMark(env, trip, cached) {
+  if (!trip || trip.endAt) return trip;
+  const mark = cached ? await kvJsonCached(env, "trip_end_mark", 30) : await env.STATE.get("trip_end_mark", "json");
+  if (mark && mark.start === trip.start.t && mark.at > trip.start.t) trip.endAt = mark.at;
+  return trip;
+}
+
 async function cronTick(env) {
   // A trip ends 30 min after the last movement even if the sleeping car sends nothing more.
-  const open = await env.STATE.get("trip_current", "json");
+  const open = await withEndMark(env, await env.STATE.get("trip_current", "json"));
   if (open && open.endAt && Date.now() - open.endAt >= 15 * 60 * 1000) await finishTrip(env, open, open.lastDriving);
   else if (open && !open.endAt && Date.now() - open.lastMoveT >= TRIP_END_IDLE_MS + 60 * 1000) await finishTrip(env, open, open.lastDriving);
   const snap = await env.STATE.get("snapshot", "json");
@@ -956,7 +967,7 @@ const CARPLAY_GRACE_MS = 3 * 60 * 1000;
 
 async function trackTrip(env, snap, prevEntry, tempC, log) {
   if (typeof snap.odometerKm !== "number") return;
-  let trip = await env.STATE.get("trip_current", "json");
+  let trip = await withEndMark(env, await env.STATE.get("trip_current", "json"));
   const now = { t: snap.measuredAt, soc: snap.soc, odo: snap.odometerKm };
   // CarPlay disconnected (Shortcuts "Slut kørsel"): the first measurement after that is the
   // trip's final state (VW reports SoC/odometer a minute or two after parking).
@@ -1376,11 +1387,12 @@ async function driveEndpoint(request, env) {
   events.push({ event, at });
   await kvPut(env, "drive_events", JSON.stringify(events.slice(-50)));
 
-  let trip = await env.STATE.get("trip_current", "json");
+  let trip = await withEndMark(env, await env.STATE.get("trip_current", "json"));
   let note = "";
   if (event === "start") {
     if (trip && trip.endAt && at - trip.endAt < CARPLAY_GRACE_MS) {
       delete trip.endAt; // CarPlay dropped for a moment: same trip
+      await kvPut(env, "trip_end_mark", JSON.stringify({ start: trip.start.t, at: 0 }));
       await kvPut(env, "trip_current", JSON.stringify(trip));
       return new Response(JSON.stringify({ ok: true, note: "trip resumed after a short CarPlay drop" }), { headers: { "content-type": "application/json" } });
     }
@@ -1392,6 +1404,7 @@ async function driveEndpoint(request, env) {
       if (closed && typeof ended === "number" && at - ended < CARPLAY_GRACE_MS && Date.now() - closed.closedAt < 30 * 60e3) {
         trip = closed.trip;
         delete trip.endAt;
+        await kvPut(env, "trip_end_mark", JSON.stringify({ start: trip.start.t, at: 0 }));
         const trips = (await env.STATE.get("trips", "json")) || [];
         const kept = trips.filter((x) => x.start !== trip.start.t);
         if (kept.length !== trips.length) await kvPut(env, "trips", JSON.stringify(kept));
@@ -1413,6 +1426,7 @@ async function driveEndpoint(request, env) {
     } else note = "trip already running";
   } else if (trip) {
     trip.endAt = at;
+    await kvPut(env, "trip_end_mark", JSON.stringify({ start: trip.start.t, at }));
     await kvPut(env, "trip_current", JSON.stringify(trip));
     note = "trip ends with the next measurement (or in 15 min)";
   } else note = "no open trip";
@@ -1772,7 +1786,7 @@ async function estimateSocNow(env, snap) {
   // Only Maps uses this (the app and widget show VW's value). 23 Nov: VW was 6 min / 2 pp behind
   // the dashboard on arrival, so Maps said 53 % where the car would arrive with ~51 %.
   if (age < 2 * 60e3 || age > 15 * 60e3) return null;
-  const trip = await kvJsonCached(env, "trip_current", 30);
+  const trip = await withEndMark(env, await kvJsonCached(env, "trip_current", 30), true);
   if (!trip || trip.endAt) return null;
   const log = (await kvJsonCached(env, "measure_log", 30)) || [];
   const recent = log.filter((e) => e.ch !== true && typeof e.soc === "number" && e.t <= snap.measuredAt && snap.measuredAt - e.t <= 20 * 60e3);
@@ -1833,7 +1847,7 @@ async function statusEndpoint(request, env, ctx) {
   }
   const socEstimate = await estimateSocNow(env, snap);
   // Driving = a trip is open. The apps use it to judge how fast VW's value goes stale.
-  const tripNow = await kvJsonCached(env, "trip_current", 30);
+  const tripNow = await withEndMark(env, await kvJsonCached(env, "trip_current", 30), true);
   const driving = !!(tripNow && !tripNow.endAt) && snap.charging !== true;
   return new Response(JSON.stringify({ available: true, ageSeconds: ageSec, lastError, kvWriteError, model, chargeSession, socEstimate, driving, ...snap }),
     { headers: { "content-type": "application/json" } });
