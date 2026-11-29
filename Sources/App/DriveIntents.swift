@@ -118,7 +118,7 @@ enum DriveEvents {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try? JSONSerialization.data(withJSONObject: ["event": first.event, "at": first.at])
             do {
-                let (_, response) = try await URLSession.shared.data(for: request)
+                let (_, response) = try await Net.data(for: request)
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else { break }
                 q.removeFirst()
             } catch {

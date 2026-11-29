@@ -77,7 +77,7 @@ enum TripsClient {
         guard let token = SharedStore.string(.statusToken), !token.isEmpty else { throw StatusError.noToken }
         var request = URLRequest(url: url, timeoutInterval: 10)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Net.data(for: request)
         let code = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard code == 200 else { throw StatusError.http(code) }
         return try JSONDecoder().decode(TripsResponse.self, from: data)

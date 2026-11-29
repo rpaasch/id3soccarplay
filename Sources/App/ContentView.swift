@@ -637,7 +637,7 @@ struct ContentView: View {
             return
         }
         do {
-            let s = try await StatusClient.fetch(timeout: 8)
+            let s = try await StatusClient.fetch(timeout: 8, retryOnTimeout: true)
             SharedStore.setCodable(s, for: .lastState)
             let changed = live.map { Int($0.stateOfCharge * 100) != Int(s.stateOfCharge * 100) || $0.isCharging != s.isCharging } ?? true
             live = s

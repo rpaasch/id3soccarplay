@@ -272,7 +272,7 @@ final class GPSRecorder: NSObject, CLLocationManagerDelegate {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = data
         do {
-            let (_, response) = try await URLSession.shared.data(for: request)
+            let (_, response) = try await Net.data(for: request)
             if (response as? HTTPURLResponse)?.statusCode == 200 {
                 Self.saveQueue([])
                 lastUploadNote = "\(queue.count) segment(er) sendt \(Date().formatted(date: .omitted, time: .shortened))"
