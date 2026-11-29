@@ -1257,10 +1257,13 @@ function applyObd(rec, drives) {
   };
   if (typeof rec.kwhSoc !== "number") rec.kwhSoc = rec.kwh;
   rec.kwh = rec.kwhSoc; rec.kwhSource = "soc";
-  if (d.energyKwh > 0 && d.energyH > 0 && d.energyH >= 0.6 * hours) {
+  // Only when the drive's readings match this trip: a drive that spans two trips (split by a short
+  // CarPlay drop) must not give each of them its whole energy.
+  const f = d.energyH > 0 ? hours / d.energyH : 0;
+  if (d.energyKwh > 0 && f >= 0.85 && f <= 1 / 0.6) {
     // The reads pause while standing still and start a little after CarPlay: scale the covered
     // part up to the whole trip (at most +30 %).
-    const e = d.energyKwh * Math.min(1.3, Math.max(1, hours / d.energyH));
+    const e = d.energyKwh * Math.min(1.3, Math.max(1, f));
     if (e >= 0.5 * rec.kwhSoc - 1 && e <= 2 * rec.kwhSoc + 1) { rec.kwh = r1(e); rec.kwhSource = "obd"; }
   }
   rec.kwhPer100 = r1((rec.kwh / rec.km) * 100);

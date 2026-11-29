@@ -198,7 +198,12 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     private static let nameHints = ["icar", "vgate", "vlink", "obd", "v-link", "ios-vlink", "elm"]
 
     /// Default poll: MEB battery controller over CAN 29-bit, UDS ReadDataByIdentifier 0x028C.
-    private static let setup = ["ATZ", "ATE0", "ATL0", "ATS0", "ATH1", "ATSP7", "ATSH17FC007B", "ATCRA17FE007B", "ATST96"]
+    /// Flow control (ATFC…): answers longer than one CAN frame need the dongle to send a flow
+    /// control frame to the unit's request address. The ELM's automatic one only fits the OBD
+    /// standard ids (7E0/18DA…), so without these only the first frame of a long answer arrived
+    /// (the survey's part numbers were cut to 3 characters).
+    private static let setup = ["ATZ", "ATE0", "ATL0", "ATS0", "ATH1", "ATSP7", "ATSH17FC007B", "ATCRA17FE007B",
+                                "ATFCSH17FC007B", "ATFCSD300000", "ATFCSM1", "ATST96"]
     private static let pollCommand = "22028C"
     /// Unverified MEB battery-controller identifiers polled now and then (raw shown in the app).
     /// Rotating extra reads: HV voltage, current, cell voltages 1-16, temperatures, plus two still unknown.
@@ -263,7 +268,7 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     private var known = KnownValues.load()
     /// This drive's aggregates for the Worker's model (heating, battery energy, temperatures).
     private var drive: DriveObd? = DriveObd.loadCurrent()
-    private static let bmsHeader = ["ATSH17FC007B", "ATCRA17FE007B"]
+    private static let bmsHeader = ["ATSH17FC007B", "ATFCSH17FC007B", "ATCRA17FE007B"]
     private var lastHuntReport = Date()
     /// Recent valid GPS speeds (m/s) for the acceleration of hunt samples.
     private var speedHist: [(t: Date, v: Double)] = []
@@ -748,7 +753,7 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             read()
         } else {
             headerForeign = true
-            send("ATSH17FC00" + ecu) { _ in self.send("ATCRA17FE00" + ecu) { _ in read() } }
+            address(["ATSH17FC00" + ecu, "ATFCSH17FC00" + ecu, "ATCRA17FE00" + ecu], then: read)
         }
         return true
     }
@@ -776,12 +781,18 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         if k.shortId && !use29 {
             // 11-bit CAN for this read (OBDb); the tick switches back to 29-bit (ATSP7) right after.
             protocolForeign = true
-            send("ATSP6") { _ in self.send("ATSH" + k.tx) { _ in self.send("ATCRA" + k.rx) { _ in read() } } }
+            address(["ATSP6", "ATSH" + k.tx, "ATFCSH" + k.tx, "ATCRA" + k.rx], then: read)
         } else {
             let tx = k.shortId ? k.tx29 : k.tx, rx = k.shortId ? k.rx29 : k.rx
-            send("ATSH" + tx) { _ in self.send("ATCRA" + rx) { _ in read() } }
+            address(["ATSH" + tx, "ATFCSH" + tx, "ATCRA" + rx], then: read)
         }
         return true
+    }
+
+    /// Sends dongle settings one after the other, then `then`.
+    private func address(_ cmds: [String], then: @escaping () -> Void) {
+        guard let first = cmds.first else { then(); return }
+        send(first) { _ in self.address(Array(cmds.dropFirst()), then: then) }
     }
 
     /// Feeds a fresh answer into this drive's aggregates.
