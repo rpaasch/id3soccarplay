@@ -86,7 +86,7 @@ struct KnownValues: Codable {
         KnownValue(unit: "76", did: "4675", label: "Batterispænding (motorstyring)", weight: 2, decode: n("%.1f V", len: 16, div: 10, signed: true)),
         KnownValue(unit: "76", did: "3DEF", label: "Batteriprocent (motorstyring)", weight: 1, decode: n("%.2f %%", len: 16, div: 100, signed: true)),
         KnownValue(unit: "76", did: "4539", label: "Acceleration", weight: 1, decode: n("%.2f m/s²", len: 16, div: 1000, signed: true)),
-        KnownValue(unit: "76", did: "276D", label: "Kølevæskepumpe", weight: 1) { raw($0) },
+        KnownValue(unit: "76", did: "276D", label: "Kølevæskepumpe", weight: 1, decode: n("%.0f %%", len: 16, div: 100)),
         KnownValue(unit: "76", did: "295A", label: "Kilometertæller", weight: 1, decode: n("%.0f km", len: 24)),
         KnownValue(unit: "76", did: "210E", label: "Gear", weight: 1) { b in
             guard b.count >= 2 else { return nil }
@@ -132,7 +132,7 @@ struct KnownValues: Codable {
         KnownValue(unit: "7B", did: "1E0F", label: "Laveste celletemperatur", weight: 1, decode: n("%.1f °C", len: 16, div: 64)),
         KnownValue(unit: "7B", did: "1E1B", label: "Grænse for opladning", weight: 1, decode: n("%.0f A", len: 16, div: 5)),
         KnownValue(unit: "7B", did: "1E1C", label: "Grænse for afladning", weight: 1, decode: n("%.0f A", len: 16, div: 5)),
-        KnownValue(unit: "7B", did: "1622", label: "Batteristyringens temperatur", weight: 1) { raw($0) },
+        KnownValue(unit: "7B", did: "1622", label: "Batteristyringens temperatur", weight: 1, decode: n("%.0f °C", len: 8, add: -50)),
         // DC-DC converter (B9)
         KnownValue(unit: "B9", did: "465B", label: "DC-DC strøm (HV→12 V)", weight: 2, decode: n("%.1f A", len: 16, div: 16)),
         KnownValue(unit: "B9", did: "465D", label: "DC-DC spænding", weight: 1, decode: n("%.2f V", len: 16, div: 512)),
@@ -143,20 +143,17 @@ struct KnownValues: Codable {
         KnownValue(unit: "746", did: "2604", label: "Klimakompressor, belastning", weight: 2, decode: n("%.1f Nm", len: 8, div: 10)),
         KnownValue(unit: "746", did: "2605", label: "Kølemiddeltryk", weight: 1, decode: n("%.1f bar", len: 8, div: 5)),
         KnownValue(unit: "746", did: "2612", label: "Fordamper, temperatur", weight: 1, decode: n("%.1f °C", len: 16, div: 10, signed: true)),
-        KnownValue(unit: "746", did: "0800", label: "Klimakompressor, effekt", weight: 3, decode: n("%.0f W", len: 16)),
-        KnownValue(unit: "746", did: "0801", label: "Kabinens varmelegeme (PTC)", weight: 3) { raw($0) },
         KnownValue(unit: "746", did: "F449", label: "Speederpedal", weight: 1, decode: n("%.0f %%", len: 8, div: 2.55)),
-        KnownValue(unit: "746", did: "42DB", label: "CO₂ i kabinen", weight: 1, decode: n("%.0f ppm", bix: 8, len: 8, mul: 100)),
         KnownValue(unit: "746", did: "263B", label: "Recirkulation", weight: 1) { b in
             guard let m = b.first else { return nil }
             return m == 0 ? "frisk luft" : "recirkulation (\(m))"
         },
-        KnownValue(unit: "746", did: "27C3", label: "Luftfugtighed ude", weight: 1, decode: n("%.0f %%", bix: 56, len: 8, div: 2)),
-        KnownValue(unit: "746", did: "3ADF", label: "Sædevarme venstre", weight: 1) { raw($0) },
-        KnownValue(unit: "746", did: "3AE0", label: "Sædevarme højre", weight: 1) { raw($0) },
         // Gateway (710): the car's own energy, range and consumption figures.
         KnownValue(unit: "710", did: "2AB8", label: "Energi i batteriet", weight: 2, decode: n("%.2f kWh", bix: 16, len: 16, mul: 25, div: 1000)),
-        KnownValue(unit: "710", did: "1512", label: "Batteriets energi (gateway)", weight: 1, decode: n("%.1f kWh", len: 16, div: 40)),
+        KnownValue(unit: "710", did: "1512", label: "Batteriets energi (gateway)", weight: 1) { b in
+            guard let a = num(b, len: 16, div: 40), let c = num(b, bix: 24, len: 16, div: 20) else { return nil }
+            return String(format: "%.1f / %.1f kWh", a, c)
+        },
         KnownValue(unit: "710", did: "2AB2", label: "Batteriets største energiindhold", weight: 1, decode: n("%.1f kWh", len: 32, div: 1310.77)),
         KnownValue(unit: "710", did: "2AB6", label: "Bilens viste rækkevidde", weight: 2, decode: n("%.0f", len: 16)),
         KnownValue(unit: "710", did: "2AB5", label: "Bilens rækkevidde-estimat", weight: 1, decode: n("%.0f km", bix: 32, len: 16)),
