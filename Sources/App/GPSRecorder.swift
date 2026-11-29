@@ -70,6 +70,9 @@ final class GPSRecorder: NSObject, CLLocationManagerDelegate {
     /// The segment overlapped a CarPlay drive. Without one it was not the car (train, bus,
     /// someone else's car), so it goes neither to the Kørebog nor to the Worker.
     private var segInCar = false
+    /// The segment's route (phone only, for the Kørebog map) and its top speed.
+    private var segRoute: [LogPlace] = []
+    private var segMaxKmh = 0.0
 
     private(set) var lastUploadNote = ""
 
@@ -205,11 +208,19 @@ final class GPSRecorder: NSObject, CLLocationManagerDelegate {
                 idleTail = 0
                 refAlt = nil
                 segInCar = false
+                segRoute = segFrom.map { [$0] } ?? []
+                segMaxKmh = 0
                 SharedLog.shared.log("GPS: driving started", category: "gps")
             }
         }
         guard var s = seg else { lastFix = f.t; return }
         if !segInCar, Self.inCar(driveSince) { segInCar = true }
+        if moving, f.hAcc >= 0, f.hAcc < 50 {
+            let p = LogPlace(lat: f.lat, lon: f.lon)
+            if segRoute.last.map({ $0.distance(to: p) >= 50 }) ?? true { segRoute.append(p) }
+            if segRoute.count > 4000 { segRoute = segRoute.enumerated().filter { $0.offset % 2 == 0 }.map(\.element) }
+        }
+        if validSpeed, f.speedAcc >= 0, f.speedAcc < 1.5 { segMaxKmh = max(segMaxKmh, f.speed * 3.6) }
         if let prev = lastFix {
             let dt = f.t.timeIntervalSince(prev)
             if dt > 0 && dt < 30 {
@@ -253,7 +264,11 @@ final class GPSRecorder: NSObject, CLLocationManagerDelegate {
             return
         }
         segInCar = false
-        DriveLog.shared.addDrive(start: s.start, end: s.end, km: s.km, from: segFrom, to: lastPlace)
+        var route = segRoute
+        if let p = lastPlace, route.last.map({ $0.distance(to: p) >= 20 }) ?? true { route.append(p) }
+        segRoute = []
+        DriveLog.shared.addDrive(start: s.start, end: s.end, km: s.km, from: segFrom, to: lastPlace, route: route,
+                                 binSec: s.binSec, binKm: s.binKm, maxKmh: segMaxKmh > 0 ? segMaxKmh : nil, climbM: s.gainM)
         segFrom = nil
         SharedLog.shared.log(String(format: "GPS: segment %.1f km, +%.0f/-%.0f m", s.km, s.gainM, s.lossM), category: "gps")
         var queue = Self.loadQueue()

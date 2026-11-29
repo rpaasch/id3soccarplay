@@ -1,0 +1,370 @@
+//
+//  DriveStatsView.swift
+//  ID3Maps host app.
+//
+//  Kørebog → Statistik: the drives of a week, month, year or all time on a map, in charts and
+//  as fun facts. Everything is computed on the phone from the Kørebog (positions never leave
+//  it); the energy figures come from the Worker's trip log.
+//
+
+import SwiftUI
+import Charts
+import MapKit
+
+struct DriveStatsView: View {
+    @State private var log = DriveLog.shared
+    @State private var period: Period = .month
+    @State private var lines: [RouteLine] = []
+    @State private var trips: [Trip] = []
+
+    enum Period: String, CaseIterable, Identifiable {
+        case week = "Uge", month = "Måned", year = "År", all = "Alt"
+        var id: Self { self }
+    }
+
+    struct RouteLine: Identifiable {
+        let id: UUID
+        let coords: [CLLocationCoordinate2D]
+        let business: Bool
+        /// Only start and end known (drives before routes were kept): drawn as a dashed line.
+        let straight: Bool
+    }
+
+    private var cal: Calendar { Calendar.current }
+
+    private var interval: DateInterval? {
+        switch period {
+        case .week: cal.dateInterval(of: .weekOfYear, for: .now)
+        case .month: cal.dateInterval(of: .month, for: .now)
+        case .year: cal.dateInterval(of: .year, for: .now)
+        case .all: nil
+        }
+    }
+
+    private var items: [DriveLogEntry] {
+        log.entries.filter { e in interval.map { $0.contains(e.start) } ?? true }.sorted { $0.start < $1.start }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 14) {
+                Picker("Periode", selection: $period) {
+                    ForEach(Period.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                let es = items
+                if es.isEmpty {
+                    Card { Text("Ingen ture i perioden.").foregroundStyle(.secondary) }
+                } else {
+                    headline(es)
+                    mapCard
+                    kmChart(es)
+                    whenChart(es)
+                    lengthChart(es)
+                    speedChart(es)
+                    energyCard
+                    placesCard(es)
+                    factsCard(es)
+                }
+            }
+            .frame(maxWidth: 760)
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+        }
+        .background(Color(.systemGroupedBackground))
+        .task(id: period) { lines = loadLines(items) }
+        .task { trips = (try? await TripsClient.fetch().trips) ?? [] }
+    }
+
+    // MARK: Cards
+
+    private func headline(_ es: [DriveLogEntry]) -> some View {
+        let km = es.map(\.km).reduce(0, +)
+        let sec = es.map { $0.end.timeIntervalSince($0.start) }.reduce(0, +)
+        return Card {
+            HStack(spacing: 0) {
+                tile(DK.num(km, 0), "km")
+                tile("\(es.count)", es.count == 1 ? "tur" : "ture")
+                tile(duration(sec), "bag rattet")
+                tile(sec > 0 ? DK.num(km / (sec / 3600), 0) : "–", "km/t i snit")
+            }
+        }
+    }
+
+    private var mapCard: some View {
+        Card(title: "Kort", symbol: "map",
+             info: "Alle ture i perioden. Blå = privat, turkis = tjenstlig. Stiplede streger er ældre ture, hvor kun start og mål er gemt. Ruterne gemmes kun på telefonen.") {
+            Map(initialPosition: .automatic) {
+                ForEach(lines) { l in
+                    if l.straight {
+                        MapPolyline(coordinates: l.coords)
+                            .stroke(l.business ? Color.teal : Color.blue, style: StrokeStyle(lineWidth: 2, dash: [5, 5]))
+                    } else {
+                        MapPolyline(coordinates: l.coords)
+                            .stroke(l.business ? Color.teal : Color.blue, lineWidth: 3)
+                    }
+                }
+            }
+            .mapStyle(.standard(pointsOfInterest: .excludingAll))
+            .frame(height: 320)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .id(period.rawValue + "\(lines.count)") // fit the new set of routes
+        }
+    }
+
+    private func kmChart(_ es: [DriveLogEntry]) -> some View {
+        let byDay = period == .week || period == .month
+        let unit: Calendar.Component = byDay ? .day : .month
+        var buckets: [Date: Double] = [:]
+        for e in es {
+            let d = cal.dateInterval(of: unit, for: e.start)?.start ?? e.start
+            buckets[d, default: 0] += e.km
+        }
+        let rows = buckets.sorted { $0.key < $1.key }
+        return Card(title: byDay ? "Km pr. dag" : "Km pr. måned", symbol: "chart.bar.fill") {
+            Chart(rows, id: \.key) { row in
+                BarMark(x: .value("Dato", row.key, unit: byDay ? .day : .month), y: .value("km", row.value))
+                    .foregroundStyle(.teal.gradient)
+                    .cornerRadius(3)
+            }
+            .chartYAxisLabel("km")
+            .frame(height: 160)
+        }
+    }
+
+    private static let days = ["man", "tir", "ons", "tor", "fre", "lør", "søn"]
+
+    private func whenChart(_ es: [DriveLogEntry]) -> some View {
+        struct Cell: Identifiable { let day: Int; let hour: Int; let n: Int; var id: Int { day * 24 + hour } }
+        var counts: [Int: Int] = [:]
+        for e in es {
+            let wd = (cal.component(.weekday, from: e.start) + 5) % 7 // Monday = 0
+            counts[wd * 24 + cal.component(.hour, from: e.start), default: 0] += 1
+        }
+        let cells = counts.map { Cell(day: $0.key / 24, hour: $0.key % 24, n: $0.value) }
+        let top = Double(cells.map(\.n).max() ?? 1)
+        return Card(title: "Hvornår du kører", symbol: "clock.fill",
+                    info: "Hvert felt er en time på en ugedag. Jo mørkere, jo flere ture er startet der.") {
+            Chart(cells) { c in
+                RectangleMark(xStart: .value("Time", c.hour), xEnd: .value("Time", c.hour + 1),
+                              y: .value("Dag", Self.days[c.day]), height: .ratio(0.85))
+                    .foregroundStyle(Color.teal.opacity(0.25 + 0.75 * Double(c.n) / top))
+                    .cornerRadius(2)
+            }
+            .chartXScale(domain: 0...24)
+            .chartXAxis { AxisMarks(values: [0, 6, 12, 18, 24]) { v in AxisGridLine(); AxisValueLabel { Text("\(v.as(Int.self) ?? 0)") } } }
+            .chartYScale(domain: Self.days)
+            .frame(height: 180)
+        }
+    }
+
+    private func lengthChart(_ es: [DriveLogEntry]) -> some View {
+        let labels = ["< 5", "5–10", "10–20", "20–50", "50+"]
+        func bucket(_ km: Double) -> Int { km < 5 ? 0 : km < 10 ? 1 : km < 20 ? 2 : km < 50 ? 3 : 4 }
+        var n = [Int](repeating: 0, count: labels.count)
+        for e in es { n[bucket(e.km)] += 1 }
+        return Card(title: "Turenes længde", symbol: "ruler.fill") {
+            Chart(labels.indices, id: \.self) { i in
+                BarMark(x: .value("km", labels[i]), y: .value("Ture", n[i]))
+                    .foregroundStyle(.blue.gradient)
+                    .cornerRadius(3)
+                    .annotation(position: .top) {
+                        if n[i] > 0 { Text("\(n[i])").font(.fig(.caption2)).foregroundStyle(.secondary) }
+                    }
+            }
+            .chartXScale(domain: labels)
+            .chartXAxisLabel("km")
+            .frame(height: 150)
+        }
+    }
+
+    @ViewBuilder private func speedChart(_ es: [DriveLogEntry]) -> some View {
+        let withBins = es.compactMap(\.binSec).filter { $0.count == 10 }
+        let sec = (0..<10).map { i in withBins.map { $0[i] }.reduce(0, +) }
+        let total = sec.reduce(0, +)
+        if total >= 300 {
+            let rows = (0..<10).filter { sec[$0] > 0 }
+            Card(title: "Tid ved hver fart", symbol: "speedometer",
+                 info: "Hvor stor en del af køretiden bilen har kørt i hvert fartinterval, målt med telefonens GPS. Holdt stille tæller med i 0–20.") {
+                Chart(rows, id: \.self) { i in
+                    BarMark(x: .value("km/t", "\(i * 20)–\(i * 20 + 20)"), y: .value("%", sec[i] / total * 100))
+                        .foregroundStyle(.orange.gradient)
+                        .cornerRadius(3)
+                }
+                .chartYAxisLabel("% af tiden")
+                .frame(height: 150)
+            }
+        }
+    }
+
+    @ViewBuilder private var energyCard: some View {
+        let ts = trips.filter { t in interval.map { $0.contains(t.startDate) } ?? true }
+        let kwh = ts.map(\.kwh).reduce(0, +)
+        let km = ts.map(\.km).reduce(0, +)
+        if km >= 5, kwh > 0 {
+            Card(title: "Strøm", symbol: "bolt.fill",
+                 info: "Fra bilens batteri på de ture, Workeren har målt (ture over 5 km).") {
+                HStack(spacing: 0) {
+                    tile(DK.num(kwh, 0), "kWh brugt")
+                    tile(DK.num(kwh / km * 100, 1), "kWh/100 km")
+                    tile(DK.num(kwh / 77, 1), "fulde batterier")
+                }
+            }
+        }
+    }
+
+    /// The five most frequent destinations with their visit count.
+    private func topPlaces(_ es: [DriveLogEntry]) -> [(key: String, value: Int)] {
+        var visits: [String: Int] = [:]
+        for e in es where !e.toText.isEmpty { visits[e.toText, default: 0] += 1 }
+        return Array(visits.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(5))
+    }
+
+    @ViewBuilder private func placesCard(_ es: [DriveLogEntry]) -> some View {
+        let top = topPlaces(es)
+        if !top.isEmpty {
+            Card(title: "Oftest kørt til", symbol: "mappin.and.ellipse") {
+                VStack(spacing: 8) {
+                    ForEach(Array(top.enumerated()), id: \.offset) { i, p in
+                        HStack(spacing: 10) {
+                            Text("\(i + 1)").font(.fig(.callout, .bold)).foregroundStyle(.secondary).frame(width: 18)
+                            Text(p.key).font(.fig(.callout)).lineLimit(1)
+                            Spacer(minLength: 8)
+                            Text("\(p.value)×").font(.fig(.callout, .semibold)).monospacedDigit()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func factsCard(_ es: [DriveLogEntry]) -> some View {
+        Card(title: "Sjove fakta", symbol: "sparkles") {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(facts(es).enumerated()), id: \.offset) { _, f in
+                    Label { Text(f.1).font(.fig(.callout)).fixedSize(horizontal: false, vertical: true) } icon: {
+                        Image(systemName: f.0).foregroundStyle(.teal)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Facts
+
+    private func facts(_ es: [DriveLogEntry]) -> [(String, String)] {
+        var out: [(String, String)] = []
+        let km = es.map(\.km).reduce(0, +)
+        let sec = es.map { $0.end.timeIntervalSince($0.start) }.reduce(0, +)
+        func date(_ d: Date) -> String { d.formatted(.dateTime.day().month(.abbreviated).locale(DK.locale)) }
+
+        if km >= 400 {
+            out.append(("globe.europe.africa.fill", "\(DK.num(km / 400, 1)) gange Skagen–Gedser, eller \(DK.num(km / 40_075 * 100, 1)) % af vejen rundt om Jorden"))
+        } else if km >= 10 {
+            out.append(("globe.europe.africa.fill", "\(DK.num(km / 400 * 100, 0)) % af vejen fra Skagen til Gedser"))
+        }
+        if let l = es.max(by: { $0.km < $1.km }) {
+            let route = [l.fromText, l.toText].allSatisfy { !$0.isEmpty } ? " (\(l.fromText) → \(l.toText))" : ""
+            out.append(("arrow.up.right", "Længste tur: \(DK.num(l.km, 1)) km d. \(date(l.start))\(route)"))
+        }
+        if es.count >= 2 {
+            out.append(("equal.circle", "En gennemsnitlig tur er \(DK.num(km / Double(es.count), 1)) km og \(Int((sec / Double(es.count) / 60).rounded())) min"))
+        }
+        var perDay: [Date: Double] = [:]
+        for e in es { perDay[cal.startOfDay(for: e.start), default: 0] += e.km }
+        if perDay.count >= 2, let d = perDay.max(by: { $0.value < $1.value }) {
+            out.append(("calendar", "Flest km på én dag: \(DK.num(d.value, 0)) km d. \(date(d.key))"))
+        }
+        var byWeekday = [Double](repeating: 0, count: 7)
+        for e in es { byWeekday[(cal.component(.weekday, from: e.start) + 5) % 7] += e.km }
+        if es.count >= 5, let i = byWeekday.indices.max(by: { byWeekday[$0] < byWeekday[$1] }) {
+            let names = ["mandag", "tirsdag", "onsdag", "torsdag", "fredag", "lørdag", "søndag"]
+            out.append(("calendar.day.timeline.left", "Du kører mest om \(names[i])en"))
+        }
+        func minuteOfDay(_ d: Date) -> Int { cal.component(.hour, from: d) * 60 + cal.component(.minute, from: d) }
+        if let e = es.min(by: { minuteOfDay($0.start) < minuteOfDay($1.start) }) {
+            out.append(("sunrise.fill", "Tidligste afgang: kl. \(DK.time(e.start)) d. \(date(e.start))"))
+        }
+        if let e = es.max(by: { minuteOfDay($0.end) < minuteOfDay($1.end) }), minuteOfDay(e.end) >= 18 * 60 {
+            out.append(("moon.stars.fill", "Seneste hjemkomst: kl. \(DK.time(e.end)) d. \(date(e.end))"))
+        }
+        if let top = es.compactMap(\.maxKmh).max() {
+            out.append(("gauge.with.needle.fill", "Højeste fart målt med GPS: \(DK.num(top, 0)) km/t"))
+        }
+        let climb = es.compactMap(\.climbM).reduce(0, +)
+        if climb >= 147 {
+            out.append(("mountain.2.fill", "\(DK.num(climb, 0)) højdemeter op ad bakke: \(DK.num(climb / 147, 0)) × Himmelbjerget"))
+        } else if climb >= 35 {
+            out.append(("mountain.2.fill", "\(DK.num(climb, 0)) højdemeter op ad bakke: \(DK.num(climb / 34.8, 0)) × Rundetårn"))
+        }
+        let short = es.filter { $0.km < 3 }.count
+        if short >= 3 { out.append(("figure.walk", "\(short) ture under 3 km – gåafstand?")) }
+        if km >= 20 {
+            let liters = km * 5.5 / 100
+            out.append(("fuelpump.fill", "En benzinbil ville have brugt ca. \(DK.num(liters, 0)) liter benzin og udledt \(DK.num(liters * 2.3, 0)) kg CO₂"))
+        }
+        let work = es.filter(\.business).map(\.km).reduce(0, +)
+        if work > 0, km > 0 {
+            out.append(("briefcase.fill", "\(DK.num(work / km * 100, 0)) % af kilometerne var tjenstlige (\(DK.num(work * log.rate, 0)) kr.)"))
+        }
+        return out
+    }
+
+    // MARK: Helpers
+
+    private func loadLines(_ es: [DriveLogEntry]) -> [RouteLine] {
+        es.compactMap { e in
+            let pts = RouteStore.load(e.id)
+            if pts.count >= 2 {
+                return RouteLine(id: e.id, coords: pts.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) },
+                                 business: e.business, straight: false)
+            }
+            guard let a = e.from, let b = e.to, a.distance(to: b) > 100 else { return nil }
+            return RouteLine(id: e.id, coords: [a, b].map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) },
+                             business: e.business, straight: true)
+        }
+    }
+
+    private func duration(_ sec: Double) -> String {
+        let m = Int((sec / 60).rounded())
+        return m >= 60 ? "\(m / 60) t \(m % 60)" : "\(m) min"
+    }
+
+    private func tile(_ value: String, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(value).font(.fig(.title2, .bold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+            Text(label).font(.fig(.caption)).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// One drive's route on a map (the Kørebog editor).
+struct DriveRouteMap: View {
+    let entry: DriveLogEntry
+    @State private var coords: [CLLocationCoordinate2D] = []
+
+    var body: some View {
+        Map(initialPosition: .automatic) {
+            if coords.count >= 2 {
+                MapPolyline(coordinates: coords).stroke(entry.business ? Color.teal : Color.blue, lineWidth: 4)
+            }
+            if let a = entry.from {
+                Marker(entry.fromText.isEmpty ? "Start" : entry.fromText, systemImage: "flag.fill",
+                       coordinate: CLLocationCoordinate2D(latitude: a.lat, longitude: a.lon)).tint(.green)
+            }
+            if let b = entry.to {
+                Marker(entry.toText.isEmpty ? "Mål" : entry.toText, systemImage: "flag.checkered",
+                       coordinate: CLLocationCoordinate2D(latitude: b.lat, longitude: b.lon)).tint(.red)
+            }
+        }
+        .mapStyle(.standard(pointsOfInterest: .excludingAll))
+        .frame(height: 240)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .id(coords.count)
+        .task(id: entry.id) {
+            coords = RouteStore.load(entry.id).map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+        }
+    }
+}

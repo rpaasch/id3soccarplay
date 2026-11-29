@@ -13,6 +13,12 @@ struct DriveLogView: View {
     @State private var editing: DriveLogEntry?
     @State private var exportFile: ExportFile?
     @State private var onlyBusiness = false
+    @State private var page: Page = .trips
+
+    private enum Page: String, CaseIterable, Identifiable {
+        case trips = "Ture", stats = "Statistik"
+        var id: Self { self }
+    }
 
     private var cal: Calendar { Calendar.current }
 
@@ -37,6 +43,21 @@ struct DriveLogView: View {
     }
 
     var body: some View {
+        Group {
+            if page == .stats { DriveStatsView() } else { tripList }
+        }
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("Visning", selection: $page) {
+                    ForEach(Page.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 220)
+            }
+        }
+    }
+
+    private var tripList: some View {
         List {
             Section {
                 summary
@@ -215,6 +236,9 @@ private struct DriveEditor: View {
                             }
                         }
                     }
+                }
+                if !entry.manual, entry.from != nil || entry.to != nil {
+                    Section { DriveRouteMap(entry: entry).listRowInsets(EdgeInsets()) }
                 }
                 Section("Rute") {
                     LabeledContent("Fra") { TextField("Startadresse", text: $entry.fromText).multilineTextAlignment(.trailing) }

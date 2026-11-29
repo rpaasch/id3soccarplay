@@ -37,6 +37,38 @@ struct DriveLogEntry: Codable, Sendable, Identifiable, Hashable {
     var business = false
     var purpose = ""
     var manual = false
+    /// GPS statistics (drives recorded from build 239 on; nil before): seconds and km per
+    /// 20 km/h speed band, top speed and metres climbed.
+    var binSec: [Double]?
+    var binKm: [Double]?
+    var maxKmh: Double?
+    var climbM: Double?
+}
+
+/// The route of each drive, thinned to a point every ~50 m. Kept in its own file per drive on
+/// the phone only (never uploaded), so the log itself stays small.
+enum RouteStore {
+    private static var dir: URL {
+        let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("routes")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+    private static func url(_ id: UUID) -> URL { dir.appendingPathComponent(id.uuidString + ".json") }
+
+    static func save(_ id: UUID, _ pts: [LogPlace]) {
+        guard pts.count >= 2 else { return }
+        let flat = pts.map { [($0.lat * 1e5).rounded() / 1e5, ($0.lon * 1e5).rounded() / 1e5] }
+        if let d = try? JSONEncoder().encode(flat) {
+            try? d.write(to: url(id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+
+    static func load(_ id: UUID) -> [LogPlace] {
+        guard let d = try? Data(contentsOf: url(id)), let flat = try? JSONDecoder().decode([[Double]].self, from: d) else { return [] }
+        return flat.compactMap { $0.count == 2 ? LogPlace(lat: $0[0], lon: $0[1]) : nil }
+    }
+
+    static func delete(_ id: UUID) { try? FileManager.default.removeItem(at: url(id)) }
 }
 
 struct SavedPlace: Codable, Sendable, Identifiable, Hashable {
@@ -90,8 +122,11 @@ final class DriveLog {
     var sorted: [DriveLogEntry] { entries.sorted { $0.start > $1.start } }
 
     /// A GPS segment ended: log it and look up the addresses.
-    func addDrive(start: Date, end: Date, km: Double, from: LogPlace?, to: LogPlace?) {
+    func addDrive(start: Date, end: Date, km: Double, from: LogPlace?, to: LogPlace?, route: [LogPlace] = [],
+                  binSec: [Double]? = nil, binKm: [Double]? = nil, maxKmh: Double? = nil, climbM: Double? = nil) {
         var e = DriveLogEntry(start: start, end: end, km: (km * 10).rounded() / 10, from: from, to: to)
+        e.binSec = binSec; e.binKm = binKm; e.maxKmh = maxKmh; e.climbM = climbM
+        RouteStore.save(e.id, route)
         e.fromText = from.flatMap(savedName) ?? ""
         e.toText = to.flatMap(savedName) ?? ""
         // A trip starting where the last work trip ended (within 15 min) is probably its continuation.
@@ -141,6 +176,7 @@ final class DriveLog {
 
     func delete(_ id: UUID) {
         entries.removeAll { $0.id == id }
+        RouteStore.delete(id)
         save()
     }
 
@@ -158,6 +194,16 @@ final class DriveLog {
         first.toText = n.toText
         first.business = first.business || n.business
         if first.purpose.isEmpty { first.purpose = n.purpose }
+        func sum(_ a: [Double]?, _ b: [Double]?) -> [Double]? {
+            guard let a, let b, a.count == b.count else { return a ?? b }
+            return zip(a, b).map { $0 + $1 }
+        }
+        first.binSec = sum(first.binSec, n.binSec)
+        first.binKm = sum(first.binKm, n.binKm)
+        first.maxKmh = [first.maxKmh, n.maxKmh].compactMap { $0 }.max()
+        first.climbM = (first.climbM ?? 0) + (n.climbM ?? 0)
+        RouteStore.save(first.id, RouteStore.load(first.id) + RouteStore.load(n.id))
+        RouteStore.delete(n.id)
         entries.removeAll { $0.id == n.id }
         update(first)
     }
