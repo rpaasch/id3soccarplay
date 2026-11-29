@@ -101,7 +101,28 @@ final class DriveLog {
         entries.append(e)
         save()
         SharedLog.shared.log(String(format: "Kørebog: drive %.1f km logged", e.km), category: "drive")
-        Task { await fillAddresses(e.id) }
+        Task { await fillMissingAddresses() }
+    }
+
+    /// Fills in places and addresses still missing. The address lookup needs the network and is
+    /// done right when a drive ends, often in the background, where it can fail; so it is tried
+    /// again whenever the log is opened. A drive without an end position takes the place the next
+    /// drive started from (where the car was parked), if that drive followed within 24 h.
+    private var filling = false
+    func fillMissingAddresses() async {
+        guard !filling else { return }
+        filling = true
+        defer { filling = false }
+        for e in sorted.prefix(40).reversed() where e.to == nil && !e.manual {
+            guard let n = next(after: e), !n.manual, let p = n.from, n.start.timeIntervalSince(e.end) < 24 * 3600,
+                  var cur = entries.first(where: { $0.id == e.id }) else { continue }
+            cur.to = p
+            if cur.toText.isEmpty { cur.toText = savedName(p) ?? "" }
+            update(cur)
+        }
+        for e in sorted.prefix(40) where (e.fromText.isEmpty && e.from != nil) || (e.toText.isEmpty && e.to != nil) {
+            await fillAddresses(e.id)
+        }
     }
 
     func addManual() -> DriveLogEntry {

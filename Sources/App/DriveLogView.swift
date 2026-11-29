@@ -40,6 +40,7 @@ struct DriveLogView: View {
         List {
             Section {
                 summary
+                    .task { await log.fillMissingAddresses() }
                 Toggle("Vis kun tjenstlige ture", isOn: $onlyBusiness)
             }
             if months.isEmpty {
