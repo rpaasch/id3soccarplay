@@ -163,7 +163,9 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         timer?.cancel(); timer = nil
         hunt.save()
         survey.save()
+        known.save()
         headerForeign = false
+        protocolForeign = false
         endEnergyDriveLocked()
         central?.stopScan()
         if let p = peripheral, p.state != .disconnected {
@@ -251,6 +253,9 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     private var survey = BusSurvey.load()
     /// The dongle is addressed to another unit than the BMS: restore before the next request.
     private var headerForeign = false
+    /// A known-value read switched the dongle to 11-bit CAN (ATSP6): restore 29-bit first.
+    private var protocolForeign = false
+    private var known = KnownValues.load()
     private static let bmsHeader = ["ATSH17FC007B", "ATCRA17FE007B"]
     private var lastHuntReport = Date()
     /// Recent valid GPS speeds (m/s) for the acceleration of hunt samples.
@@ -308,6 +313,8 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         hunt.report().forEach { log($0) }
         survey.save()
         survey.report().forEach { log($0) }
+        known.save()
+        known.report().forEach { log($0) }
     }
 
     private var movingNow: Bool {
@@ -330,7 +337,7 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
                firmware: firmware, volt12: volt12, lastAnswer: lastAnswer, okCount: okCount, failCount: failCount,
                extras: Self.extraDIDs.compactMap { d in extras[d].map { OBDExtra(did: d, hex: $0) } }, scanProgress: scanProgress,
                power: powerSeries, survey: survey.progress,
-               surveyValues: survey.shown.map { OBDDecoded(label: $0.0, value: $0.1) })
+               surveyValues: (known.shown + survey.shown).map { OBDDecoded(label: $0.0, value: $0.1) })
     }
 
     private func log(_ s: String) { SharedLog.shared.log(s, category: "obd") }
@@ -603,7 +610,8 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             // (also after a timeout, when the survey's own reply handler never ran).
             if self.headerForeign {
                 self.headerForeign = false
-                self.pending = Self.bmsHeader
+                self.pending = (self.protocolForeign ? ["ATSP7"] : []) + Self.bmsHeader
+                self.protocolForeign = false
                 self.sendNextLocked()
                 return
             }
@@ -666,6 +674,8 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
                     did = "1E3B"; isHunt = false
                 } else if (slot == 6 || slot == 12), self.surveyLocked() {
                     return                               // other control units, every 15 s
+                } else if (slot == 3 || slot == 9), self.knownLocked() {
+                    return                               // mapped values (heating, climate …), every 15 s
                 } else if let h = self.hunt.nextDID() {
                     did = h; isHunt = true
                 } else {
@@ -734,6 +744,34 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         } else {
             headerForeign = true
             send("ATSH17FC00" + ecu) { _ in self.send("ATCRA17FE00" + ecu) { _ in read() } }
+        }
+        return true
+    }
+
+    /// One known-value read (see KnownValues), with the same header switch as the survey; an
+    /// 11-bit unit also switches the dongle's protocol (ATSP6), restored by the tick.
+    private func knownLocked() -> Bool {
+        guard let k = known.next() else { return false }
+        let read = {
+            self.send("22" + k.did) { reply in
+                let isNew = self.known.hex[k.key] == nil
+                if let text = self.known.record(k, reply: reply), isNew {
+                    self.log("OBD known \(k.key) \(k.label) = \(text)")
+                }
+                if k.unit == BusSurvey.homeEcu, BusSurvey.compact(reply).contains("17FE007B") { self.carAnswered(true) }
+            }
+        }
+        if k.unit == BusSurvey.homeEcu {
+            read()
+            return true
+        }
+        headerForeign = true
+        let header = { self.send("ATSH" + k.tx) { _ in self.send("ATCRA" + k.rx) { _ in read() } } }
+        if k.is11bit {
+            protocolForeign = true
+            send("ATSP6") { _ in header() }
+        } else {
+            header()
         }
         return true
     }

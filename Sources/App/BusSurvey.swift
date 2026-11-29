@@ -141,8 +141,10 @@ struct BusSurvey: Codable {
 
     /// Reassembles the unit's ISO-TP answer from the dongle's lines (headers on): single frame
     /// "17FE00xx 0L …", first frame "17FE00xx 1L LL …", consecutive "17FE00xx 2n …".
-    static func message(reply: String, ecu: String) -> [UInt8]? {
-        let header = "17FE00" + ecu
+    static func message(reply: String, ecu: String) -> [UInt8]? { message(reply: reply, header: "17FE00" + ecu) }
+
+    /// Same for any answer header (29-bit "17FE00xx" or 11-bit, e.g. "7B0").
+    static func message(reply: String, header: String) -> [UInt8]? {
         var out: [UInt8] = []
         var total: Int?
         for line in compact(reply).split(separator: "\n") where line.hasPrefix(header) {
