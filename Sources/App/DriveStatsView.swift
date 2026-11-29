@@ -272,11 +272,18 @@ struct DriveStatsView: View {
 
     private func factsCard(_ es: [DriveLogEntry]) -> some View {
         Card(title: "Sjove fakta", symbol: "sparkles") {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(facts(es).enumerated()), id: \.offset) { _, f in
-                    Label { Text(f.1).font(.fig(.callout)).fixedSize(horizontal: false, vertical: true) } icon: {
-                        Image(systemName: f.0).foregroundStyle(.teal)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10, alignment: .top)], alignment: .leading, spacing: 10) {
+                ForEach(facts(es)) { f in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Image(systemName: f.symbol).font(.fig(.callout)).foregroundStyle(.teal)
+                        Text(f.value).font(.fig(.title3, .bold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                        Text(f.caption).font(.fig(.caption)).foregroundStyle(.secondary)
+                            .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                     }
+                    .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
+                    .padding(10)
+                    .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .accessibilityElement(children: .combine)
                 }
             }
         }
@@ -284,60 +291,74 @@ struct DriveStatsView: View {
 
     // MARK: Facts
 
-    private func facts(_ es: [DriveLogEntry]) -> [(String, String)] {
-        var out: [(String, String)] = []
+    /// One fact: a big number and what it is.
+    struct Fact: Identifiable {
+        let symbol: String
+        let value: String
+        let caption: String
+        var id: String { caption }
+    }
+
+    private func facts(_ es: [DriveLogEntry]) -> [Fact] {
+        var out: [Fact] = []
         let km = es.map(\.km).reduce(0, +)
         let sec = es.map { $0.end.timeIntervalSince($0.start) }.reduce(0, +)
         func date(_ d: Date) -> String { d.formatted(.dateTime.day().month(.abbreviated).locale(DK.locale)) }
+        let days = Set(es.map { cal.startOfDay(for: $0.start) })
 
-        if km >= 400 {
-            out.append(("globe.europe.africa.fill", "\(DK.num(km / 400, 1)) gange Skagen–Gedser, eller \(DK.num(km / 40_075 * 100, 1)) % af vejen rundt om Jorden"))
+        if km >= 40_075 / 10 {
+            out.append(Fact(symbol: "globe.europe.africa.fill", value: "\(DK.num(km / 40_075 * 100, 0)) %", caption: "af vejen rundt om Jorden"))
         } else if km >= 10 {
-            out.append(("globe.europe.africa.fill", "\(DK.num(km / 400 * 100, 0)) % af vejen fra Skagen til Gedser"))
+            out.append(Fact(symbol: "map.fill", value: km >= 400 ? "\(DK.num(km / 400, 1)) ×" : "\(DK.num(km / 400 * 100, 0)) %",
+                            caption: "af turen Skagen–Gedser (400 km)"))
         }
         if let l = es.max(by: { $0.km < $1.km }) {
-            let route = [l.fromText, l.toText].allSatisfy { !$0.isEmpty } ? " (\(l.fromText) → \(l.toText))" : ""
-            out.append(("arrow.up.right", "Længste tur: \(DK.num(l.km, 1)) km d. \(date(l.start))\(route)"))
+            let to = l.toText.isEmpty ? "" : " til " + (l.toText.components(separatedBy: ",").first ?? l.toText)
+            out.append(Fact(symbol: "arrow.up.right", value: "\(DK.num(l.km, 1)) km", caption: "længste tur, \(date(l.start))\(to)"))
         }
         if es.count >= 2 {
-            out.append(("equal.circle", "En gennemsnitlig tur er \(DK.num(km / Double(es.count), 1)) km og \(Int((sec / Double(es.count) / 60).rounded())) min"))
+            out.append(Fact(symbol: "equal.circle", value: "\(DK.num(km / Double(es.count), 1)) km",
+                            caption: "en tur i snit (\(Int((sec / Double(es.count) / 60).rounded())) min)"))
         }
         var perDay: [Date: Double] = [:]
         for e in es { perDay[cal.startOfDay(for: e.start), default: 0] += e.km }
-        if perDay.count >= 2, let d = perDay.max(by: { $0.value < $1.value }) {
-            out.append(("calendar", "Flest km på én dag: \(DK.num(d.value, 0)) km d. \(date(d.key))"))
+        if days.count >= 3, let d = perDay.max(by: { $0.value < $1.value }) {
+            out.append(Fact(symbol: "calendar", value: "\(DK.num(d.value, 0)) km", caption: "mest på én dag, \(date(d.key))"))
         }
         var byWeekday = [Double](repeating: 0, count: 7)
         for e in es { byWeekday[(cal.component(.weekday, from: e.start) + 5) % 7] += e.km }
-        if es.count >= 5, let i = byWeekday.indices.max(by: { byWeekday[$0] < byWeekday[$1] }) {
-            let names = ["mandag", "tirsdag", "onsdag", "torsdag", "fredag", "lørdag", "søndag"]
-            out.append(("calendar.day.timeline.left", "Du kører mest om \(names[i])en"))
+        if days.count >= 4, let i = byWeekday.indices.max(by: { byWeekday[$0] < byWeekday[$1] }) {
+            let names = ["Mandag", "Tirsdag", "Onsdag", "Torsdag", "Fredag", "Lørdag", "Søndag"]
+            out.append(Fact(symbol: "calendar.day.timeline.left", value: names[i], caption: "den dag, du kører mest"))
         }
         func minuteOfDay(_ d: Date) -> Int { cal.component(.hour, from: d) * 60 + cal.component(.minute, from: d) }
-        if let e = es.min(by: { minuteOfDay($0.start) < minuteOfDay($1.start) }) {
-            out.append(("sunrise.fill", "Tidligste afgang: kl. \(DK.time(e.start)) d. \(date(e.start))"))
-        }
-        if let e = es.max(by: { minuteOfDay($0.end) < minuteOfDay($1.end) }), minuteOfDay(e.end) >= 18 * 60 {
-            out.append(("moon.stars.fill", "Seneste hjemkomst: kl. \(DK.time(e.end)) d. \(date(e.end))"))
+        if days.count >= 3 {
+            if let e = es.min(by: { minuteOfDay($0.start) < minuteOfDay($1.start) }) {
+                out.append(Fact(symbol: "sunrise.fill", value: "kl. \(DK.time(e.start))", caption: "tidligste afgang, \(date(e.start))"))
+            }
+            if let e = es.max(by: { minuteOfDay($0.end) < minuteOfDay($1.end) }) {
+                out.append(Fact(symbol: "moon.stars.fill", value: "kl. \(DK.time(e.end))", caption: "seneste ankomst, \(date(e.end))"))
+            }
         }
         if let top = es.compactMap(\.maxKmh).max() {
-            out.append(("gauge.with.needle.fill", "Højeste fart målt med GPS: \(DK.num(top, 0)) km/t"))
+            out.append(Fact(symbol: "gauge.with.needle.fill", value: "\(DK.num(top, 0)) km/t", caption: "højeste fart (GPS)"))
         }
         let climb = es.compactMap(\.climbM).reduce(0, +)
         if climb >= 147 {
-            out.append(("mountain.2.fill", "\(DK.num(climb, 0)) højdemeter op ad bakke: \(DK.num(climb / 147, 0)) × Himmelbjerget"))
+            out.append(Fact(symbol: "mountain.2.fill", value: "\(DK.num(climb / 147, 0)) ×", caption: "Himmelbjerget op ad bakke (\(DK.num(climb, 0)) m)"))
         } else if climb >= 35 {
-            out.append(("mountain.2.fill", "\(DK.num(climb, 0)) højdemeter op ad bakke: \(DK.num(climb / 34.8, 0)) × Rundetårn"))
+            out.append(Fact(symbol: "mountain.2.fill", value: "\(DK.num(climb / 34.8, 0)) ×", caption: "Rundetårn op ad bakke (\(DK.num(climb, 0)) m)"))
         }
         let short = es.filter { $0.km < 3 }.count
-        if short >= 3 { out.append(("figure.walk", "\(short) ture under 3 km – gåafstand?")) }
+        if short >= 3 { out.append(Fact(symbol: "figure.walk", value: "\(short)", caption: "ture under 3 km")) }
         if km >= 20 {
             let liters = km * 5.5 / 100
-            out.append(("fuelpump.fill", "En benzinbil ville have brugt ca. \(DK.num(liters, 0)) liter benzin og udledt \(DK.num(liters * 2.3, 0)) kg CO₂"))
+            out.append(Fact(symbol: "fuelpump.fill", value: "\(DK.num(liters * 2.3, 0)) kg CO₂",
+                            caption: "ville en benzinbil udlede på de samme km (\(DK.num(liters, 0)) l benzin)"))
         }
         let work = es.filter(\.business).map(\.km).reduce(0, +)
         if work > 0, km > 0 {
-            out.append(("briefcase.fill", "\(DK.num(work / km * 100, 0)) % af kilometerne var tjenstlige (\(DK.num(work * log.rate, 0)) kr.)"))
+            out.append(Fact(symbol: "briefcase.fill", value: "\(DK.num(work * log.rate, 0)) kr.", caption: "kørselsgodtgørelse (\(DK.num(work / km * 100, 0)) % tjenstligt)"))
         }
         return out
     }
