@@ -225,11 +225,31 @@ struct DriveStatsView: View {
         }
     }
 
-    /// The five most frequent destinations with their visit count.
+    /// The five most frequent destinations with their visit count. Drives are grouped by where
+    /// the car stopped (within 150 m), not by the address text: the geocoder gives the same spot
+    /// as "Avderødvej 32" one day and "32A" the next.
     private func topPlaces(_ es: [DriveLogEntry]) -> [(key: String, value: Int)] {
-        var visits: [String: Int] = [:]
-        for e in es where !e.toText.isEmpty { visits[e.toText, default: 0] += 1 }
-        return Array(visits.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(5))
+        struct Spot { var at: LogPlace?; var names: [String: Int]; var n: Int }
+        var spots: [Spot] = []
+        for e in es where !e.toText.isEmpty {
+            let i = spots.firstIndex { s in
+                if let p = e.to, let c = s.at { return c.distance(to: p) < 150 }
+                return s.names[e.toText] != nil
+            }
+            if let i {
+                spots[i].n += 1
+                spots[i].names[e.toText, default: 0] += 1
+                if spots[i].at == nil { spots[i].at = e.to }
+            } else {
+                spots.append(Spot(at: e.to, names: [e.toText: 1], n: 1))
+            }
+        }
+        // The name used most often there; on a tie the shortest ("Hjem" before an address).
+        let named = spots.map { s -> (key: String, value: Int) in
+            let name = s.names.max { $0.value != $1.value ? $0.value < $1.value : $0.key.count > $1.key.count }?.key ?? ""
+            return (name, s.n)
+        }
+        return Array(named.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(5))
     }
 
     @ViewBuilder private func placesCard(_ es: [DriveLogEntry]) -> some View {
