@@ -85,6 +85,9 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     func beginDrive() {
         queue.async {
             UserDefaults.standard.set(Date(), forKey: Self.driveKey)
+            self.finishDriveAggregateLocked()
+            self.drive = DriveObd(start: Date())
+            DriveObd.saveCurrent(self.drive)
             self.silentStop = false
             self.log("OBD: drive started, dongle allowed")
             CarPlayRoute.shared.logState(reason: "Start kørsel", force: true)
@@ -99,6 +102,7 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         CarPlayRoute.shared.logState(reason: "Slut kørsel", force: true)
         queue.sync {
             UserDefaults.standard.removeObject(forKey: Self.driveKey)
+            self.finishDriveAggregateLocked()
             self.disconnectLocked(reason: "drive ended")
         }
     }
@@ -126,6 +130,7 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         UserDefaults.standard.removeObject(forKey: Self.driveKey)
         silentStop = true
         log("OBD: stopped until next drive (\(reason))")
+        finishDriveAggregateLocked()
         huntReportLocked(force: true)
         disconnectLocked(reason: reason)
     }
@@ -256,6 +261,8 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     /// A known-value read switched the dongle to 11-bit CAN (ATSP6): restore 29-bit first.
     private var protocolForeign = false
     private var known = KnownValues.load()
+    /// This drive's aggregates for the Worker's model (heating, battery energy, temperatures).
+    private var drive: DriveObd? = DriveObd.loadCurrent()
     private static let bmsHeader = ["ATSH17FC007B", "ATCRA17FE007B"]
     private var lastHuntReport = Date()
     /// Recent valid GPS speeds (m/s) for the acceleration of hunt samples.
@@ -670,8 +677,10 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
                     isHunt = false
                 } else if slot == 2 {
                     did = "1E3B"; isHunt = false
-                } else if (slot == 3 || slot == 6 || slot == 9 || slot == 12), self.knownLocked() {
-                    return                               // mapped values (heating, climate …), 4 per 30 s
+                } else if slot == 12, self.knownLocked(forModel: true) {
+                    return                               // heating power / battery energy for the model
+                } else if (slot == 3 || slot == 6 || slot == 9), self.knownLocked() {
+                    return                               // the other mapped values, 3 per 30 s
                 } else if let h = self.hunt.nextDID() {
                     did = h; isHunt = true
                 } else {
@@ -746,14 +755,15 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
 
     /// One known-value read (see KnownValues), with the same header switch as the survey; the
     /// tick restores the BMS header right after.
-    private func knownLocked() -> Bool {
-        guard let req = known.next() else { return false }
+    private func knownLocked(forModel: Bool = false) -> Bool {
+        guard let req = known.next(forModel: forModel) else { return false }
         let k = req.value, use29 = req.use29
         let read = {
             self.send("22" + k.did) { reply in
                 let isNew = self.known.hex[k.key] == nil
-                if let text = self.known.record(k, use29: use29, reply: reply), isNew {
-                    self.log("OBD known \(k.key) \(k.label) = \(text)\(k.shortId ? (use29 ? " (29-bit)" : " (11-bit)") : "")")
+                if let text = self.known.record(k, use29: use29, reply: reply) {
+                    if isNew { self.log("OBD known \(k.key) \(k.label) = \(text)\(k.shortId ? (use29 ? " (29-bit)" : " (11-bit)") : "")") }
+                    self.noteForModelLocked(k.key)
                 }
                 if k.unit == BusSurvey.homeEcu, BusSurvey.compact(reply).contains("17FE007B") { self.carAnswered(true) }
             }
@@ -772,6 +782,32 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             send("ATSH" + tx) { _ in self.send("ATCRA" + rx) { _ in read() } }
         }
         return true
+    }
+
+    /// Feeds a fresh answer into this drive's aggregates.
+    private func noteForModelLocked(_ key: String) {
+        guard let v = known.number(key) else { return }
+        if drive == nil { drive = DriveObd(start: Date()) } // app relaunched during a drive
+        let now = Date()
+        switch key {
+        case "76:0364": drive?.aux(kw: v, at: now)
+        case "710:2AB8": drive?.energy(kwh: v, at: now)
+        case "746:2609": drive?.outside(v)
+        case "746:2613": drive?.cabin(v)
+        default: return
+        }
+        DriveObd.saveCurrent(drive)
+    }
+
+    /// Closes this drive's aggregates and sends them to the Worker.
+    private func finishDriveAggregateLocked() {
+        guard let d = drive else { return }
+        drive = nil
+        DriveObd.saveCurrent(nil)
+        guard d.hasData else { return }
+        log(d.summary)
+        DriveObd.enqueue(d)
+        Task { await DriveObd.flush() }
     }
 
     private func runCandidatesLocked(index: Int) {

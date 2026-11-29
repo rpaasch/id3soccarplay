@@ -40,6 +40,7 @@ export default {
       if (p === "/trips") return tripsEndpoint(request, env);
       if (p === "/gps") return gpsEndpoint(request, env);
       if (p === "/drive") return driveEndpoint(request, env);
+      if (p === "/obd") return obdEndpoint(request, env);
       if (p === "/health") return new Response("ok", { status: 200 });
       return new Response("Not found", { status: 404 });
     } catch (e) {
@@ -867,11 +868,55 @@ const r1 = (x) => Math.round(x * 10) / 10;
 
 function physicsParts(tempC) {
   const T = typeof tempC === "number" ? tempC : 8;
+  const learned = learnedAuxKw(T);
   return {
     trac: BIN_KMH.map(physicsKwhPer100),
     kt: Math.min(1.3, Math.max(1, 1 + 0.012 * (15 - T))),
-    auxKw: Math.min(3, Math.max(0.4, 0.4 + 0.08 * (15 - T))),
+    auxKw: learned ?? Math.min(3, Math.max(0.4, 0.4 + 0.08 * (15 - T))),
+    auxLearned: learned != null,
   };
+}
+
+// ---------- Measured heating (OBD) ----------
+// The phone reads the car's HV auxiliary power (heating, climate, 12 V; OBDb 76:0364) during a
+// drive and sends per-drive aggregates (/obd). Trips with it learn the heating power per 5 C
+// band, which then replaces the fixed temperature formula -- for Maps (auxPowerW) and for the
+// prediction of trips without a measurement. Set from the trip list before each use.
+let AUX_BANDS = {};
+const AUX_MIN_H = 1;      // hours of steady heating in a band before it is trusted
+const AUX_WARM_MIN_H = 0.4; // hours of warm-up phases (cold starts) before the boost is learned
+function learnAux(trips) {
+  const bands = {};
+  for (const t of trips || []) {
+    const o = t.obd;
+    if (!o || typeof t.tempC !== "number" || !(o.auxH > 0) || typeof o.auxKwh !== "number") continue;
+    const x = (bands[tempBand(t.tempC)] ||= { kwh: 0, h: 0, warmKwh: 0, warmH: 0 });
+    const wH = o.warmH > 0 ? o.warmH : 0, wK = wH > 0 ? (o.warmKwh || 0) : 0;
+    if (o.auxH - wH > 0) { x.kwh += o.auxKwh - wK; x.h += o.auxH - wH; }
+    if (t.cold && wH > 0) { x.warmKwh += wK; x.warmH += wH; }
+  }
+  AUX_BANDS = bands;
+  return bands;
+}
+// Learned steady heating (kW) at tempC: its own band, else the two nearest bands within 10 C
+// blended, else null (the formula applies).
+function learnedAuxKw(T) {
+  const ok = Object.entries(AUX_BANDS).filter(([, b]) => b.h >= AUX_MIN_H).map(([k, b]) => ({ c: Number(k) + 2.5, kw: b.kwh / b.h }));
+  if (!ok.length) return null;
+  const own = AUX_BANDS[tempBand(T)];
+  const clamp = (kw) => Math.min(8, Math.max(0.2, kw));
+  if (own && own.h >= AUX_MIN_H) return clamp(own.kwh / own.h);
+  const below = ok.filter((b) => b.c <= T && T - b.c <= 10).sort((a, b) => b.c - a.c)[0];
+  const above = ok.filter((b) => b.c >= T && b.c - T <= 10).sort((a, b) => a.c - b.c)[0];
+  if (below && above) return clamp(below.kw + ((T - below.c) / (above.c - below.c)) * (above.kw - below.kw));
+  const near = below || above;
+  return near ? clamp(near.kw) : null;
+}
+// Learned extra power during the first 15 min of a cold start, or null.
+function learnedBoostKw(T) {
+  const b = AUX_BANDS[tempBand(T)];
+  if (!b || b.warmH < AUX_WARM_MIN_H || !(b.h >= AUX_MIN_H)) return null;
+  return Math.min(4, Math.max(0, b.warmKwh / b.warmH - b.kwh / b.h));
 }
 const speedBin = (kmh) => Math.max(0, Math.min(9, Math.floor(kmh / 20)));
 
@@ -881,7 +926,7 @@ const COLD_PARK_H = 1;
 const WARMUP_H = 0.25;
 function coldBoostKw(tempC) {
   const T = typeof tempC === "number" ? tempC : 8;
-  return Math.min(2.5, Math.max(0.5, 0.1 * (15 - T)));
+  return learnedBoostKw(T) ?? Math.min(2.5, Math.max(0.5, 0.1 * (15 - T)));
 }
 const isColdStart = (parkedH) => parkedH == null || parkedH >= COLD_PARK_H;
 
@@ -992,6 +1037,8 @@ async function finishTrip(env, trip, end) {
   if (!(hours > 0.05)) hours = km / 60;
   const tempC = trip.tempN ? trip.tempSum / trip.tempN : null;
   const kwh = dSoc * (await netCapacityKwh(env));
+  const trips = (await env.STATE.get("trips", "json")) || [];
+  learnAux(trips);
   const coldStart = isColdStart(trip.parkedH);
   const predicted = predictTripKwh(binKm, hours, tempC, coldStart);
   const rec = {
@@ -999,10 +1046,10 @@ async function finishTrip(env, trip, end) {
     kwh: r1(kwh), kwhPer100: r1((kwh / km) * 100), tempC: tempC == null ? null : r1(tempC),
     avgKmh: Math.round(km / hours), binKm: binKm.map(r1),
     predictedKwh: r1(predicted), predictedPer100: r1((predicted / km) * 100), ratio: Math.round((kwh / predicted) * 100) / 100,
-    cold: coldStart, parkedH: trip.parkedH, odoFrom: trip.start.odo, odoTo,
+    cold: coldStart, parkedH: trip.parkedH, odoFrom: trip.start.odo, odoTo, hours: Math.round(hours * 1000) / 1000,
   };
   applyGps(rec, await env.STATE.get("gps_segments", "json"));
-  const trips = (await env.STATE.get("trips", "json")) || [];
+  applyObd(rec, await env.STATE.get("obd_drives", "json"));
   // What Maps was actually given for this trip: the physics prediction times the calibration
   // in force when the trip started (from the trips before it).
   const bandsBefore = await getBands(env, trips);
@@ -1021,6 +1068,7 @@ async function lateOdometer(env, snap, prevEntry) {
   if (typeof snap.odometerKm !== "number" || !prevEntry || typeof prevEntry.odo !== "number" || snap.odometerKm <= prevEntry.odo) return false;
   if (await env.STATE.get("trip_current")) return false; // a trip is running: it gets the km normally
   const trips = (await env.STATE.get("trips", "json")) || [];
+  learnAux(trips);
   const last = trips[trips.length - 1];
   if (!last || typeof last.odoTo !== "number" || snap.odometerKm <= last.odoTo) return false;
   const after = snap.measuredAt - last.end;
@@ -1040,6 +1088,7 @@ async function lateOdometer(env, snap, prevEntry) {
     predictedKwh: r1(predicted), predictedPer100: r1((predicted / km) * 100),
     ratio: Math.round((last.kwh / predicted) * 100) / 100, lateOdoKm: r1(extra),
   });
+  if (last.obd) applyObd(last, await env.STATE.get("obd_drives", "json"));
   await kvPut(env, "trips", JSON.stringify(trips));
   await recordBand(env, trips, await getBands(env, trips));
   return true;
@@ -1145,7 +1194,7 @@ function applyGps(rec, segs) {
     + (rec.cold ? coldBoostKw(rec.tempC) * Math.min(hours, WARMUP_H) : 0);
   if (!(predicted > 0)) return false;
   Object.assign(rec, {
-    source: "gps", binKm: binKm.map(r1), gainM: Math.round(g.gainM), lossM: Math.round(g.lossM),
+    source: "gps", binKm: binKm.map(r1), gainM: Math.round(g.gainM), lossM: Math.round(g.lossM), hours: Math.round(hours * 1000) / 1000,
     avgKmh: Math.round(rec.km / hours),
     predictedKwh: r1(predicted), predictedPer100: r1((predicted / rec.km) * 100),
     ratio: Math.round((rec.kwh / predicted) * 100) / 100,
@@ -1172,12 +1221,98 @@ async function gpsEndpoint(request, env) {
     await kvPut(env, "gps_segments", JSON.stringify(segs.slice(-200)));
     // Trips that already ended get their prediction redone from GPS.
     const trips = (await env.STATE.get("trips", "json")) || [];
+    learnAux(trips);
+    const drives = await env.STATE.get("obd_drives", "json");
     let changed = 0;
-    for (const t of trips.slice(-20)) if (applyGps(t, segs)) changed++;
+    for (const t of trips.slice(-20)) if (applyGps(t, segs)) { applyObd(t, drives); changed++; }
     if (changed) await kvPut(env, "trips", JSON.stringify(trips));
     return new Response(JSON.stringify({ ok: true, stored: segs.length, tripsUpdated: changed }), { headers: { "content-type": "application/json" } });
   }
   return new Response(JSON.stringify({ segments: segs.slice(-20) }), { headers: { "content-type": "application/json" } });
+}
+
+// OBD aggregates of the drive that covers this trip (>= 60 % of its time), or null.
+function obdFor(rec, drives) {
+  const len = rec.end - rec.start;
+  if (!(len > 0)) return null;
+  let best = null, bestOv = 0;
+  for (const d of drives || []) {
+    const ov = Math.min(rec.end, d.end) - Math.max(rec.start, d.start);
+    if (ov > bestOv) { bestOv = ov; best = d; }
+  }
+  return best && bestOv >= 0.6 * len ? best : null;
+}
+
+// Trip energy and heating from the car itself (mutates `rec`, idempotent). The energy comes from
+// the battery's own kWh reading (OBDb 710:2AB8, 25 Wh steps) instead of whole-percent SoC; the
+// prediction uses the heating actually measured on this trip, so the trip's ratio calibrates the
+// driving part alone.
+function applyObd(rec, drives) {
+  const d = obdFor(rec, drives);
+  if (!d) return false;
+  const hours = rec.hours > 0 ? rec.hours : (rec.end - rec.start) / 3600000;
+  rec.obd = {
+    auxKwh: d.auxKwh, auxH: d.auxH, warmKwh: d.warmKwh, warmH: d.warmH,
+    energyKwh: d.energyKwh, energyH: d.energyH, outsideC: d.outsideC, cabinC: d.cabinC,
+  };
+  if (typeof rec.kwhSoc !== "number") rec.kwhSoc = rec.kwh;
+  rec.kwh = rec.kwhSoc; rec.kwhSource = "soc";
+  if (d.energyKwh > 0 && d.energyH > 0 && d.energyH >= 0.6 * hours) {
+    // The reads pause while standing still and start a little after CarPlay: scale the covered
+    // part up to the whole trip (at most +30 %).
+    const e = d.energyKwh * Math.min(1.3, Math.max(1, hours / d.energyH));
+    if (e >= 0.5 * rec.kwhSoc - 1 && e <= 2 * rec.kwhSoc + 1) { rec.kwh = r1(e); rec.kwhSource = "obd"; }
+  }
+  rec.kwhPer100 = r1((rec.kwh / rec.km) * 100);
+  if (d.auxH > 0 && d.auxH >= 0.5 * hours && Array.isArray(rec.binKm) && rec.binKm.length === 10) {
+    rec.auxKw = Math.round((d.auxKwh / d.auxH) * 100) / 100;
+    const p = physicsParts(rec.tempC);
+    const elev = rec.source === "gps" ? ((rec.gainM || 0) * ALT_GAIN_WH_PER_M - (rec.lossM || 0) * ALT_LOSS_WH_PER_M) / 1000 : 0;
+    const predicted = rec.binKm.reduce((a, km, i) => a + (km * p.trac[i] * p.kt) / 100, 0) + elev + rec.auxKw * hours;
+    if (predicted > 0) {
+      rec.predictedKwh = r1(predicted);
+      rec.predictedPer100 = r1((predicted / rec.km) * 100);
+      rec.predictedAux = "measured";
+    }
+  }
+  if (rec.predictedKwh > 0) rec.ratio = Math.round((rec.kwh / rec.predictedKwh) * 100) / 100;
+  return true;
+}
+
+async function obdEndpoint(request, env) {
+  const url = new URL(request.url);
+  const token = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "") || url.searchParams.get("token");
+  if (!env.STATUS_TOKEN || token !== env.STATUS_TOKEN) return new Response("unauthorized", { status: 401 });
+  const drives = (await env.STATE.get("obd_drives", "json")) || [];
+  if (request.method !== "POST") {
+    return new Response(JSON.stringify({ drives: drives.slice(-20), auxBands: learnAux((await env.STATE.get("trips", "json")) || []) }), { headers: { "content-type": "application/json" } });
+  }
+  let body;
+  try { body = await request.json(); } catch { return new Response("bad json", { status: 400 }); }
+  const num = (x, lo, hi) => (typeof x === "number" && isFinite(x) && x >= lo && x <= hi ? x : null);
+  let added = 0;
+  for (const x of (body.drives || []).slice(0, 20)) {
+    const d = {
+      start: num(x.start, 1.5e12, 4e12), end: num(x.end, 1.5e12, 4e12),
+      auxKwh: num(x.auxKwh, -5, 100) ?? 0, auxH: num(x.auxH, 0, 24) ?? 0,
+      warmKwh: num(x.warmKwh, -5, 20) ?? 0, warmH: num(x.warmH, 0, 1) ?? 0,
+      energyKwh: num(x.energyKwh, 0, 100), energyH: num(x.energyH, 0, 24) ?? 0,
+      outsideC: num(x.outsideC, -40, 50), cabinC: num(x.cabinC, -40, 60),
+    };
+    if (d.start == null || d.end == null || !(d.end > d.start) || drives.some((y) => y.start === d.start)) continue;
+    drives.push(d); added++;
+  }
+  drives.sort((a, b) => a.start - b.start);
+  await kvPut(env, "obd_drives", JSON.stringify(drives.slice(-100)));
+  const trips = (await env.STATE.get("trips", "json")) || [];
+  learnAux(trips);
+  let changed = 0;
+  for (const t of trips.slice(-20)) if (applyObd(t, drives)) changed++;
+  if (changed) {
+    await kvPut(env, "trips", JSON.stringify(trips));
+    await recordBand(env, trips, await getBands(env, trips));
+  }
+  return new Response(JSON.stringify({ ok: true, added, tripsUpdated: changed }), { headers: { "content-type": "application/json" } });
 }
 
 // actual/predicted for trips near this temperature (+-4 C), else over all trips; >= 40 km needed.
@@ -1371,7 +1506,7 @@ function physicsBins(overall, tempC) {
   if (!(overall > 5)) return null;
   const T = typeof tempC === "number" ? tempC : 8;
   const kt = Math.min(1.3, Math.max(1, 1 + 0.012 * (15 - T)));
-  const auxKw = Math.min(3, Math.max(0.4, 0.4 + 0.08 * (15 - T)));
+  const auxKw = learnedAuxKw(T) ?? Math.min(3, Math.max(0.4, 0.4 + 0.08 * (15 - T)));
   const sumMix = BIN_MIX.reduce((a, b) => a + b, 0);
   const trac = BIN_KMH.map(physicsKwhPer100);
   const w = BIN_MIX.reduce((a, m, i) => a + m * trac[i], 0) / sumMix;
@@ -1531,6 +1666,7 @@ async function buildModel(env, snap, ctx) {
     env.STATE.get("trip_current", "json"),
   ]);
   const warm = !!(recentDrive && Date.now() - recentDrive.at < 45 * 60 * 1000);
+  learnAux(trips || []);
   const net = Math.round((Number(grossRaw) || 82) * 0.94);
   const model = { capacityKwhNet: net, referenceTempC: REF_TEMP_C };
   const t = ti.t;
@@ -1577,7 +1713,9 @@ async function buildModel(env, snap, ctx) {
     const p = physicsParts(t);
     const f = cal.factor * (Number(trimLearnedRaw) || 1.0);
     model.consumptionBinsKwhPer100 = p.trac.map((x) => Math.round(Math.min(60, Math.max(4, x * p.kt * f)) * 10) / 10);
-    model.auxPowerW = Math.round(p.auxKw * f * 1000);
+    // Measured heating is not scaled by the trip factor: the factor then calibrates driving only.
+    model.auxPowerW = Math.round(p.auxKw * (p.auxLearned ? 1 : f) * 1000);
+    if (p.auxLearned) model.auxPowerSource = "measured";
     const sumMix = BIN_MIX.reduce((a, b) => a + b, 0);
     model.consumptionKwhPer100 = r1(BIN_MIX.reduce((a, m, i) => a + m * (model.consumptionBinsKwhPer100[i] + (model.auxPowerW / 1000 / BIN_KMH[i]) * 100), 0) / sumMix);
     model.consumptionSource = "trips";

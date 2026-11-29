@@ -186,11 +186,25 @@ struct KnownValues: Codable {
         return (asked[k.key] ?? 0) >= 3 && !answered.contains(k.key)
     }
 
+    /// What the model uses (DriveObd), read in a slot of its own: heating power every minute,
+    /// the battery's energy and the temperatures every 3 minutes.
+    static let modelKeys = ["76:0364", "710:2AB8", "76:0364", "746:2613", "76:0364", "746:2609"]
+    private var modelTurn = 0
+
     /// The next read and whether to address a short id as 29-bit (evDash) instead of 11-bit.
-    mutating func next() -> (value: KnownValue, use29: Bool)? {
-        for _ in 0..<Self.order.count {
-            turn = (turn + 1) % Self.order.count
-            let k = Self.list[Self.order[turn]]
+    mutating func next(forModel: Bool = false) -> (value: KnownValue, use29: Bool)? {
+        let pool: [Int] = forModel
+            ? Self.modelKeys.compactMap { key in Self.list.firstIndex { $0.key == key } }
+            : Self.order
+        for _ in 0..<pool.count {
+            let k: KnownValue
+            if forModel {
+                modelTurn = (modelTurn + 1) % pool.count
+                k = Self.list[pool[modelTurn]]
+            } else {
+                turn = (turn + 1) % pool.count
+                k = Self.list[pool[turn]]
+            }
             guard !dead(k) else { continue }
             let n = unitAsked[k.unit, default: 0]
             unitAsked[k.unit] = n + 1
@@ -212,6 +226,26 @@ struct KnownValues: Codable {
         hex[k.key] = data.prefix(16).map { String(format: "%02X", $0) }.joined()
         at[k.key] = Date()
         return k.decode(data) ?? hex[k.key]
+    }
+
+    /// The numbers DriveObd needs, from the last answer.
+    func number(_ key: String) -> Double? {
+        guard let h = hex[key] else { return nil }
+        let b = Self.bytes(h)
+        switch key {
+        case "76:0364": return Self.num(b, len: 16, div: 10, signed: true)
+        case "710:2AB8": return Self.num(b, bix: 16, len: 16, mul: 25, div: 1000)
+        case "746:2609": return Self.num(b, len: 8, div: 2, add: -50)
+        case "746:2613": return Self.num(b, len: 16, div: 5, add: -40)
+        default: return nil
+        }
+    }
+
+    private static func bytes(_ h: String) -> [UInt8] {
+        stride(from: 0, to: h.count - 1, by: 2).compactMap { i -> UInt8? in
+            let s = h.index(h.startIndex, offsetBy: i)
+            return UInt8(h[s...h.index(after: s)], radix: 16)
+        }
     }
 
     /// Values for the app, decoded, in list order.
