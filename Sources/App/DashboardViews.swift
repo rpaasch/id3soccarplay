@@ -269,7 +269,7 @@ struct SpeedBinsChart: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(unit == .perKm ? "kWh pr. 100 km ved hver fart" : "kW, bilen bruger ved hver fart")
+                Text(unit == .perKm ? "kWh/100 km" : "kW")
                     .font(.fig(.caption2)).foregroundStyle(.secondary)
                 InfoButton(text: note)
                 Spacer(minLength: 8)

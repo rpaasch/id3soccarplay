@@ -100,9 +100,58 @@ struct ContentView: View {
     }
 
     private var carTab: some View {
-        scrollPage {
-            if let s = live {
-                // Hero: battery ring, range, status chips
+        ScrollView {
+            if wide, let s = live {
+                // Maps' card goes right when nothing else would fill that column.
+                let right = s.isCharging || obd.power.count >= 2
+                HStack(alignment: .top, spacing: 14) {
+                    VStack(spacing: 14) {
+                        heroCard(s)
+                        if right, let m = s.model { mapsCard(m) }
+                        problemLine
+                    }
+                    VStack(spacing: 14) {
+                        if s.isCharging { chargingNowCard(s) }
+                        powerCard
+                        if !right, let m = s.model { mapsCard(m) }
+                    }
+                }
+                .padding(.horizontal, 20).padding(.vertical, 12)
+            } else {
+                pageLayout(grid: false) {
+                    if let s = live {
+                        heroCard(s)
+                        if s.isCharging { chargingNowCard(s) }
+                        powerCard
+                        if let m = s.model { mapsCard(m) }
+                    } else {
+                        Card { Text(liveNote).foregroundStyle(.secondary) }
+                    }
+                    problemLine
+                }
+            }
+        }
+        .background(Color(.systemGroupedBackground))
+        .refreshable { reload(); await Task { await refreshLive() }.value }
+    }
+
+    /// Only a problem is worth a line on the front page.
+    @ViewBuilder private var problemLine: some View {
+        if live != nil, !liveNote.isEmpty {
+            Text(liveNote).font(.fig(.footnote)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder private var powerCard: some View {
+        if obd.power.count >= 2 {
+            Card(title: "Batteriets effekt", symbol: "bolt.horizontal", info: PowerChart.info) {
+                PowerChart(points: obd.power)
+            }
+        }
+    }
+
+    /// Battery ring, range and the chips; the data age only when it is getting old.
+    private func heroCard(_ s: VehicleState) -> some View {
                 Card {
                     HStack(alignment: .center, spacing: 20) {
                         BatteryRing(soc: s.stateOfCharge, charging: s.isCharging)
@@ -112,35 +161,20 @@ struct ContentView: View {
                                 Text("rækkevidde ifølge bilen").font(.fig(.caption)).foregroundStyle(.secondary)
                             }
                             let f = Freshness.of(s)
-                            Label {
+                            if f.level != .fresh { Label {
                                 Text(f.text).foregroundStyle(f.level == .fresh ? Color.secondary : freshColor(f.level))
                             } icon: {
                                 Image(systemName: f.level == .fresh ? "clock" : "exclamationmark.triangle.fill")
                                     .foregroundStyle(freshColor(f.level))
                             }
                             .font(.fig(.caption)).padding(.top, 6)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .fixedSize(horizontal: false, vertical: true) }
                         }
                         Spacer(minLength: 0)
                     }
                     .padding(.bottom, 8)
                     chips(for: s)
                 }
-                if s.isCharging { chargingNowCard(s) }
-                if obd.power.count >= 2 {
-                    Card(title: "Batteriets effekt", symbol: "bolt.horizontal", info: PowerChart.info) {
-                        PowerChart(points: obd.power)
-                    }
-                }
-                if let m = s.model { mapsCard(m) }
-            } else {
-                Card { Text(liveNote).foregroundStyle(.secondary) }
-            }
-            // Only a problem is worth a line here; no explanations on the front page.
-            if live != nil, !liveNote.isEmpty {
-                Text(liveNote).font(.fig(.footnote)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
     }
 
     @ViewBuilder private func chips(for s: VehicleState) -> some View {
@@ -151,25 +185,25 @@ struct ContentView: View {
     }
 
     @ViewBuilder private func chipList(_ s: VehicleState, warm: Bool) -> some View {
-        if s.isCharging {
-            StatusChip(text: "Lader" + (s.chargeKind.map { " \($0.uppercased())" } ?? "") + (s.minutesToFull.map { " · \($0) min" } ?? ""),
-                       symbol: "bolt.fill", tint: .yellow)
-        }
-        if gpsOn { StatusChip(text: GPSRecorder.shared.isRecording ? "GPS måler" : "GPS klar", symbol: "location.fill", tint: .blue) }
+        if gpsOn, GPSRecorder.shared.isRecording { StatusChip(text: "GPS måler", symbol: "location.fill", tint: .blue) }
         StatusChip(text: warm ? "Varmt batteri" : "Koldt batteri", symbol: warm ? "thermometer.sun.fill" : "snowflake", tint: warm ? .orange : .cyan)
     }
 
     /// Live charging: power now, time to full, and this session's power per SoC over Maps' curve.
     private func chargingNowCard(_ s: VehicleState) -> some View {
-        Card(title: "Ladning nu", symbol: "bolt.fill") {
+        let ac = s.chargeKind == "ac"
+        return Card(title: "Ladning nu", symbol: "bolt.fill",
+                    info: ac ? "Grøn = denne ladning (målt). På AC lader bilen med en fast effekt, som laderen giver."
+                             : "Grøn = denne ladning (målt). Stiplet grå = den kurve, Maps regner ladetid ud fra.") {
             HStack(spacing: 12) {
                 stat("Effekt", s.chargePowerW.map { String(format: "%.0f kW", $0 / 1000) } ?? "–")
                 stat("Til fuld", s.minutesToFull.map { "\($0) min" } ?? "–")
                 stat("Type", (s.chargeKind ?? "?").uppercased())
             }
             let samples = (s.chargeSamples ?? []).sorted { $0.soc < $1.soc }
-            let expected = profile.map { curvePoints(profile: $0, hints: s.model) } ?? []
-            if samples.count >= 2 || !expected.isEmpty {
+            let expected = ac ? [] : (profile.map { curvePoints(profile: $0, hints: s.model) } ?? [])
+            let topKw = max(samples.map(\.kw).max() ?? 0, (s.chargePowerW ?? 0) / 1000)
+            if samples.count >= 2 || !expected.isEmpty || (ac && s.chargePowerW != nil) {
                 Chart {
                     ForEach(expected) { pt in
                         LineMark(x: .value("Batteri", pt.soc), y: .value("kW", pt.kw), series: .value("Kurve", "Maps"))
@@ -194,11 +228,10 @@ struct ContentView: View {
                     }
                 }
                 .chartXScale(domain: 0...100)
+                .chartYScale(domain: 0...(ac ? max(12, topKw * 1.25) : max(50, topKw * 1.1)))
                 .chartXAxisLabel("Batteri (%)")
                 .chartYAxisLabel("kW")
-                .frame(height: 200)
-                Text("Grøn = denne ladning (målt). Stiplet grå = det Maps regner med.")
-                    .font(.fig(.caption)).foregroundStyle(.secondary)
+                .frame(height: ac ? 140 : 200)
             }
         }
     }
