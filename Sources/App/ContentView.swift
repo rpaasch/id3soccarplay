@@ -596,6 +596,10 @@ struct ContentView: View {
             let fast = live?.isCharging == true || !obd.power.isEmpty
             try? await Task.sleep(for: .seconds(fast ? 15 : 60))
             if Task.isCancelled { return }
+            // In the background (iOS keeps the app alive for GPS) a request is frozen mid-way and
+            // always ends in a timeout: every "app refresh failed -1001" in the log of 29 Nov.
+            // The extension and the widget keep Maps and the home screen up to date meanwhile.
+            guard UIApplication.shared.applicationState == .active else { continue }
             obd = OBDManager.shared.status()
             await Task { await refreshLive() }.value
         }
