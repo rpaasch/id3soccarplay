@@ -196,7 +196,7 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     private static let setup = ["ATZ", "ATE0", "ATL0", "ATS0", "ATH1", "ATSP7", "ATSH17FC007B", "ATCRA17FE007B", "ATST96"]
     private static let pollCommand = "22028C"
     /// Unverified MEB battery-controller identifiers polled now and then (raw shown in the app).
-    /// Rotating extra reads: HV voltage, current, 16 temperature sensors, plus a few still unknown.
+    /// Rotating extra reads: HV voltage, current, cell voltages 1-16, temperatures, plus two still unknown.
     private static let extraDIDs = ["1E3B", "1E3D"] + tempDIDs + ["1E0E", "2A0B", "1E36", "1E38"]
     private static let pollMarker = "62028C"
     /// Candidate scalings of the single data byte (percent = byte / divisor).
@@ -311,8 +311,6 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         lastHuntReport = Date()
         hunt.save()
         hunt.report().forEach { log($0) }
-        survey.save()
-        survey.report().forEach { log($0) }
         known.save()
         known.report().forEach { log($0) }
     }
@@ -336,8 +334,8 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
                decoded: decodedLocked.map { OBDDecoded(label: $0.0, value: $0.1) },
                firmware: firmware, volt12: volt12, lastAnswer: lastAnswer, okCount: okCount, failCount: failCount,
                extras: Self.extraDIDs.compactMap { d in extras[d].map { OBDExtra(did: d, hex: $0) } }, scanProgress: scanProgress,
-               power: powerSeries, survey: survey.progress,
-               surveyValues: (known.shown + survey.shown).map { OBDDecoded(label: $0.0, value: $0.1) })
+               power: powerSeries, survey: nil,
+               surveyValues: known.shown.map { OBDDecoded(label: $0.0, value: $0.1) })
     }
 
     private func log(_ s: String) { SharedLog.shared.log(s, category: "obd") }
@@ -672,10 +670,8 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
                     isHunt = false
                 } else if slot == 2 {
                     did = "1E3B"; isHunt = false
-                } else if (slot == 6 || slot == 12), self.surveyLocked() {
-                    return                               // other control units, every 15 s
-                } else if (slot == 3 || slot == 9), self.knownLocked() {
-                    return                               // mapped values (heating, climate …), every 15 s
+                } else if (slot == 3 || slot == 6 || slot == 9 || slot == 12), self.knownLocked() {
+                    return                               // mapped values (heating, climate …), 4 per 30 s
                 } else if let h = self.hunt.nextDID() {
                     did = h; isHunt = true
                 } else {
@@ -914,8 +910,16 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
 
     // MARK: Decoded battery values (from the scan of 21 Nov 2026; interpretation see comments)
 
-    /// 1E40-1E4F: 16 battery temperature sensors, °C = raw / 64 - 40 (0A04 -> 0.06 °C on a cold morning).
+    /// 1E40-1E4F: voltage of cells 1-16, V = raw / 1000 + 1 (0A04 -> 3.564 V). Earlier read as
+    /// temperatures by mistake.
     static let tempDIDs = (0x1E40...0x1E4F).map { String(format: "%04X", $0) }
+
+    /// 1E3D battery current (community list): (4-byte raw - 150000) / 100 A, negative = discharge.
+    /// Read as 3 bytes before, which hid the last byte and looked like a steady 5.5 A.
+    static func amps(_ hex: String) -> Double? {
+        guard hex.count >= 8, let v = UInt32(hex.prefix(8), radix: 16) else { return nil }
+        return (Double(v) - 150_000) / 100
+    }
 
     private func u(_ hex: String, bytes: Int) -> Double? {
         guard hex.count >= bytes * 2, let v = UInt32(hex.prefix(bytes * 2), radix: 16) else { return nil }
@@ -936,12 +940,12 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     private var voltsAt: Date?
 
     private func addPowerSampleLocked() {
-        guard let rawA = extras["1E3D"], let a = u(rawA, bytes: 3),
+        guard let rawA = extras["1E3D"], let a = Self.amps(rawA),
               let rawV = extras["1E3B"], let v = u(rawV, bytes: 2).map({ $0 / 4 }),
               let va = voltsAt, Date().timeIntervalSince(va) < 45 else { return }
         let now = Date()
-        let kw = a / 100 * v / 1000
-        let signedKw = (a >= 0x800000 ? a - 0x1000000 : a) / 100 * v / 1000
+        let signedKw = -a * v / 1000                 // positive = taken from the battery
+        let kw = abs(signedKw)
         if let p = lastPowerAt {
             let dt = now.timeIntervalSince(p)
             if dt < 10 { energyKwh += kw * dt / 3600; energySignedKwh += signedKw * dt / 3600 }
@@ -957,7 +961,7 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         line += w.nKmh > 0 ? String(format: " · %.0f km/t", w.sumKmh / Double(w.nKmh)) : " · fart ukendt"
         line += String(format: " · %.0f V · energy %.2f kWh (signed %.2f)", v, energyKwh, energySignedKwh)
         if let t = bmsPct { line += String(format: " · BMS %.1f %%", t) }
-        line += " · raw A \(rawA.prefix(6)) V \(rawV.prefix(4))"
+        line += " · raw A \(rawA.prefix(8)) V \(rawV.prefix(4))"
         log(line)
         powerWin = PowerWindow()
     }
@@ -1029,17 +1033,20 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
                 out.append(("Energitæller", String(format: "%.0f tæl denne tur – skalaen læres, når batteriet er faldet 2 %%", c.driveCounts)))
             }
         }
-        let temps = Self.tempDIDs.compactMap { extras[$0] }.compactMap { u($0, bytes: 2) }.map { $0 / 64 - 40 }
-        if !temps.isEmpty {
-            let avg = temps.reduce(0, +) / Double(temps.count)
-            out.append(("Batteritemperatur", String(format: "%.1f °C (min %.1f / max %.1f, %d følere)", avg, temps.min()!, temps.max()!, temps.count)))
+        if let t = extras["2A0B"].flatMap({ u($0, bytes: 1) }) {
+            var text = String(format: "%.1f °C", t / 2 - 40)
+            if let mx = extras["1E0E"].flatMap({ u($0, bytes: 2) }) { text += String(format: " · max %.1f °C", mx / 64) }
+            out.append(("Batteritemperatur", text))
+        }
+        let cells = Self.tempDIDs.compactMap { extras[$0] }.compactMap { u($0, bytes: 2) }.map { $0 / 1000 + 1 }
+        if let lo = cells.min(), let hi = cells.max() {
+            out.append(("Cellespænding", String(format: "%.3f–%.3f V (%d celler)", lo, hi, cells.count)))
         }
         if let v = extras["1E3B"].flatMap({ u($0, bytes: 2) }) {
             let volts = v / 4
             out.append(("Højspænding", String(format: "%.0f V", volts)))
-            if let a = extras["1E3D"].flatMap({ u($0, bytes: 3) }) {
-                let amps = a / 100 // foreløbig tolkning: 000244 -> 5.8 A while the heating ran
-                out.append(("Strøm (foreløbig)", String(format: "%.1f A ≈ %.1f kW", amps, amps * volts / 1000)))
+            if let amps = extras["1E3D"].flatMap({ Self.amps($0) }) {
+                out.append(("Strøm", String(format: "%.1f A ≈ %.1f kW", amps, -amps * volts / 1000)))
             }
         }
         if let b = bmsPct { out.append(("Batteristyring (hele batteriet)", String(format: "%.1f %%", b))) }
