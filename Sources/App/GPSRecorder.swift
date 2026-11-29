@@ -209,7 +209,7 @@ final class GPSRecorder: NSObject, CLLocationManagerDelegate {
             }
         }
         guard var s = seg else { lastFix = f.t; return }
-        if driveSince != nil || OBDManager.driveFlagged { segInCar = true }
+        if !segInCar, Self.inCar(driveSince) { segInCar = true }
         if let prev = lastFix {
             let dt = f.t.timeIntervalSince(prev)
             if dt > 0 && dt < 30 {
@@ -234,6 +234,12 @@ final class GPSRecorder: NSObject, CLLocationManagerDelegate {
         lastFix = f.t
     }
 
+    /// In the car: "Start kørsel" ran, or the phone's audio route is CarPlay right now
+    /// (covers a drive where the Shortcuts automation did not fire).
+    private static func inCar(_ driveSince: Date?) -> Bool {
+        driveSince != nil || OBDManager.driveFlagged || CarPlayRoute.shared.connectedNow
+    }
+
     private func finishSegment() {
         guard var s = seg else { return }
         seg = nil
@@ -241,7 +247,7 @@ final class GPSRecorder: NSObject, CLLocationManagerDelegate {
         if let lm = lastMoving, lm < s.end { s.end = lm }
         idleTail = 0
         guard s.km >= 1 else { return }
-        guard segInCar || driveSince != nil || OBDManager.driveFlagged else {
+        guard segInCar || Self.inCar(driveSince) else {
             segFrom = nil
             SharedLog.shared.log(String(format: "GPS: segment %.1f km without CarPlay ignored (not the car)", s.km), category: "gps")
             return
