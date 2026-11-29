@@ -15,9 +15,9 @@
 import Foundation
 
 struct KnownValue: Sendable {
-    /// Unit: two hex digits = 29-bit address 17FC00xx (answer 17FE00xx); three = the short id
-    /// as a 29-bit address 00000xxx (answer at id + 0x6A, e.g. 00000746 -> 000007B0). Both stay
-    /// on protocol 7, as evDash and the community list do.
+    /// Unit: two hex digits = 29-bit address 17FC00xx (answer 17FE00xx); three = a short id
+    /// (answer at id + 0x6A, e.g. 746 -> 7B0). OBDb reads those as 11-bit CAN ids, evDash as the
+    /// 29-bit 00000746; KnownValues tries 11-bit first and falls back.
     let unit: String
     let did: String
     let label: String
@@ -26,8 +26,11 @@ struct KnownValue: Sendable {
     let decode: @Sendable ([UInt8]) -> String?
 
     var shortId: Bool { unit.count == 3 }
-    var tx: String { shortId ? "00000" + unit : "17FC00" + unit }
-    var rx: String { shortId ? String(format: "%08X", (Int(unit, radix: 16) ?? 0) + 0x6A) : "17FE00" + unit }
+    var tx: String { shortId ? unit : "17FC00" + unit }
+    var rx: String { shortId ? String(format: "%03X", (Int(unit, radix: 16) ?? 0) + 0x6A) : "17FE00" + unit }
+    /// The short id as a 29-bit address (evDash): 00000746 / 000007B0.
+    var tx29: String { "00000" + tx }
+    var rx29: String { "00000" + rx }
     var key: String { unit + ":" + did }
 }
 
@@ -40,6 +43,9 @@ struct KnownValues: Codable {
     private var turn = 0
     private var asked: [String: Int] = [:]
     private var answered: Set<String> = []
+    /// Per unit: requests sent, and the addressing that got an answer (false = 11-bit / own).
+    private var unitAsked: [String: Int] = [:]
+    private var unitMode: [String: Bool] = [:]
     private enum CodingKeys: String, CodingKey { case hex, at }
 
     private static func u(_ b: [UInt8], _ i: Int, _ n: Int) -> Double? {
@@ -49,21 +55,41 @@ struct KnownValues: Codable {
     private static func f(_ v: Double?, _ fmt: String) -> String? { v.map { String(format: fmt, $0) } }
     private static func raw(_ b: [UInt8]) -> String? { b.isEmpty ? nil : b.prefix(8).map { String(format: "%02X", $0) }.joined() }
 
+    /// A field as OBDb describes it: bit offset, bit length, scale, offset and sign.
+    private static func num(_ b: [UInt8], bix: Int = 0, len: Int, mul: Double = 1, div: Double = 1,
+                            add: Double = 0, signed: Bool = false) -> Double? {
+        guard bix % 8 == 0, len % 8 == 0, let raw = u(b, bix / 8, len / 8) else { return nil }
+        var v = raw
+        if signed, raw >= pow(2, Double(len - 1)) { v -= pow(2, Double(len)) }
+        return v * mul / div + add
+    }
+    private static func n(_ fmt: String, bix: Int = 0, len: Int, mul: Double = 1, div: Double = 1,
+                          add: Double = 0, signed: Bool = false) -> @Sendable ([UInt8]) -> String? {
+        { b in f(num(b, bix: bix, len: len, mul: mul, div: div, add: add, signed: signed), fmt) }
+    }
+
+    /// Sources: OBDb/Volkswagen-ID3 signal set (formulas), spot2000's MEB list and evDash.
     static let list: [KnownValue] = [
-        // Motor/drive unit (76)
-        KnownValue(unit: "76", did: "0364", label: "Hjælpeforbrug (varme, klima, 12 V)", weight: 4) { f(u($0, 0, 2).map { $0 / 10 }, "%.1f kW") },
-        KnownValue(unit: "76", did: "295A", label: "Kilometertæller", weight: 1) { f(u($0, 0, 3), "%.0f km") },
+        // Motor/drive unit (76): auxiliary consumers = heating, climate, 12 V.
+        KnownValue(unit: "76", did: "0364", label: "Hjælpeforbrug (varme, klima, 12 V)", weight: 4, decode: n("%.1f kW", len: 16, div: 10, signed: true)),
+        KnownValue(unit: "76", did: "0360", label: "Hjælpeforbrug, strøm", weight: 2, decode: n("%.2f A", len: 16, div: 100, signed: true)),
+        KnownValue(unit: "76", did: "035E", label: "Batteristrøm (motorstyring)", weight: 3, decode: n("%.1f A", len: 16, div: 10, signed: true)),
+        KnownValue(unit: "76", did: "4675", label: "Batterispænding (motorstyring)", weight: 2, decode: n("%.1f V", len: 16, div: 10, signed: true)),
+        KnownValue(unit: "76", did: "3DEF", label: "Batteriprocent (motorstyring)", weight: 1, decode: n("%.2f %%", len: 16, div: 100, signed: true)),
+        KnownValue(unit: "76", did: "4539", label: "Acceleration", weight: 1, decode: n("%.2f m/s²", len: 16, div: 1000, signed: true)),
+        KnownValue(unit: "76", did: "276D", label: "Kølevæskepumpe", weight: 1) { raw($0) },
+        KnownValue(unit: "76", did: "295A", label: "Kilometertæller", weight: 1, decode: n("%.0f km", len: 24)),
         KnownValue(unit: "76", did: "210E", label: "Gear", weight: 1) { b in
             guard b.count >= 2 else { return nil }
             return [0x08: "P", 0x05: "D", 0x0C: "B", 0x07: "R", 0x06: "N"][Int(b[1])] ?? String(format: "%02X", b[1])
         },
         // Battery controller (7B)
-        KnownValue(unit: "7B", did: "1620", label: "Batteriets varmelegeme", weight: 3) { f(u($0, 0, 1).map { $0 / 4 }, "%.2f A") },
+        KnownValue(unit: "7B", did: "1620", label: "Batteriets varmelegeme", weight: 3, decode: n("%.2f A", len: 8, div: 4)),
         KnownValue(unit: "7B", did: "189D", label: "Batteri-kølevæske ind/ud", weight: 2) { b in
             guard let o = u(b, 0, 2), let i = u(b, 2, 2) else { return nil }
             return String(format: "%.1f / %.1f °C", i / 64, o / 64)
         },
-        KnownValue(unit: "7B", did: "743B", label: "Batteriets kølepumpe", weight: 1) { f(u($0, 0, 1), "%.0f %%") },
+        KnownValue(unit: "7B", did: "743B", label: "Batteriets kølepumpe", weight: 1, decode: n("%.0f %%", len: 8)),
         KnownValue(unit: "7B", did: "7448", label: "Driftstilstand", weight: 1) { b in
             guard let m = b.first else { return nil }
             return [0: "standby", 1: "kører", 4: "AC-ladning", 6: "DC-ladning"][Int(m)] ?? "\(m)"
@@ -73,30 +99,54 @@ struct KnownValues: Codable {
             let used = abs(Double(Int32(bitPattern: UInt32(d))))
             return String(format: "%.0f / %.0f kWh", c / 8583.07123641215, used / 8583.07123641215)
         },
-        KnownValue(unit: "7B", did: "1E0F", label: "Laveste celletemperatur", weight: 1) { f(u($0, 0, 2).map { $0 / 64 }, "%.1f °C") },
-        KnownValue(unit: "7B", did: "1E1B", label: "Grænse for opladning", weight: 1) { f(u($0, 0, 2).map { $0 / 5 }, "%.0f A") },
-        KnownValue(unit: "7B", did: "1E1C", label: "Grænse for afladning", weight: 1) { f(u($0, 0, 2).map { $0 / 5 }, "%.0f A") },
+        KnownValue(unit: "7B", did: "1E0F", label: "Laveste celletemperatur", weight: 1, decode: n("%.1f °C", len: 16, div: 64)),
+        KnownValue(unit: "7B", did: "1E1B", label: "Grænse for opladning", weight: 1, decode: n("%.0f A", len: 16, div: 5)),
+        KnownValue(unit: "7B", did: "1E1C", label: "Grænse for afladning", weight: 1, decode: n("%.0f A", len: 16, div: 5)),
+        KnownValue(unit: "7B", did: "1622", label: "Batteristyringens temperatur", weight: 1) { raw($0) },
         // DC-DC converter (B9)
-        KnownValue(unit: "B9", did: "465B", label: "DC-DC strøm (HV→12 V)", weight: 2) { f(u($0, 0, 2).map { $0 / 16 }, "%.1f A") },
-        KnownValue(unit: "B9", did: "465D", label: "DC-DC spænding", weight: 1) { f(u($0, 0, 2).map { $0 / 512 }, "%.2f V") },
-        // Climate control (11-bit 746)
-        KnownValue(unit: "746", did: "2609", label: "Udetemperatur (klima)", weight: 2) { f(u($0, 0, 1).map { $0 / 2 - 50 }, "%.1f °C") },
-        KnownValue(unit: "746", did: "2613", label: "Kabinetemperatur", weight: 2) { f(u($0, 0, 2).map { $0 / 5 - 40 }, "%.1f °C") },
-        KnownValue(unit: "746", did: "0800", label: "Klimakompressor", weight: 3) { raw($0) },
+        KnownValue(unit: "B9", did: "465B", label: "DC-DC strøm (HV→12 V)", weight: 2, decode: n("%.1f A", len: 16, div: 16)),
+        KnownValue(unit: "B9", did: "465D", label: "DC-DC spænding", weight: 1, decode: n("%.2f V", len: 16, div: 512)),
+        // Climate control (746)
+        KnownValue(unit: "746", did: "2609", label: "Udetemperatur (klima)", weight: 2, decode: n("%.1f °C", len: 8, div: 2, add: -50)),
+        KnownValue(unit: "746", did: "2613", label: "Kabinetemperatur", weight: 2, decode: n("%.1f °C", len: 16, div: 5, add: -40)),
+        KnownValue(unit: "746", did: "2603", label: "Klimakompressor, omdrejninger", weight: 3, decode: n("%.0f o/min", len: 8, mul: 100)),
+        KnownValue(unit: "746", did: "2604", label: "Klimakompressor, belastning", weight: 2, decode: n("%.1f Nm", len: 8, div: 10)),
+        KnownValue(unit: "746", did: "2605", label: "Kølemiddeltryk", weight: 1, decode: n("%.1f bar", len: 8, div: 5)),
+        KnownValue(unit: "746", did: "2612", label: "Fordamper, temperatur", weight: 1, decode: n("%.1f °C", len: 16, div: 10, signed: true)),
+        KnownValue(unit: "746", did: "0800", label: "Klimakompressor, effekt", weight: 3, decode: n("%.0f W", len: 16)),
         KnownValue(unit: "746", did: "0801", label: "Kabinens varmelegeme (PTC)", weight: 3) { raw($0) },
-        KnownValue(unit: "746", did: "F449", label: "Speederpedal", weight: 1) { f(u($0, 0, 1).map { $0 / 2.55 }, "%.0f %%") },
-        KnownValue(unit: "746", did: "42DB", label: "CO₂ i kabinen", weight: 1) { f(u($0, 1, 1).map { $0 * 100 }, "%.0f ppm") },
+        KnownValue(unit: "746", did: "F449", label: "Speederpedal", weight: 1, decode: n("%.0f %%", len: 8, div: 2.55)),
+        KnownValue(unit: "746", did: "42DB", label: "CO₂ i kabinen", weight: 1, decode: n("%.0f ppm", bix: 8, len: 8, mul: 100)),
         KnownValue(unit: "746", did: "263B", label: "Recirkulation", weight: 1) { b in
             guard let m = b.first else { return nil }
             return m == 0 ? "frisk luft" : "recirkulation (\(m))"
         },
-        KnownValue(unit: "746", did: "27C4", label: "Luftfugtighed i kabinen", weight: 1) { raw($0) },
+        KnownValue(unit: "746", did: "27C3", label: "Luftfugtighed ude", weight: 1, decode: n("%.0f %%", bix: 56, len: 8, div: 2)),
         KnownValue(unit: "746", did: "3ADF", label: "Sædevarme venstre", weight: 1) { raw($0) },
         KnownValue(unit: "746", did: "3AE0", label: "Sædevarme højre", weight: 1) { raw($0) },
-        // Gateway (11-bit 710)
-        KnownValue(unit: "710", did: "2AB8", label: "Energi i batteriet", weight: 1) { raw($0) },
-        KnownValue(unit: "710", did: "2AB2", label: "Batteriets største energiindhold", weight: 1) { f(u($0, 0, 4).map { $0 / 1310.77 }, "%.1f kWh") },
-        KnownValue(unit: "710", did: "2AF7", label: "12 V-batteri", weight: 1) { f(u($0, 0, 2).map { $0 / 1024 + 4.26 }, "%.2f V") },
+        // Gateway (710): the car's own energy, range and consumption figures.
+        KnownValue(unit: "710", did: "2AB8", label: "Energi i batteriet", weight: 2, decode: n("%.2f kWh", bix: 16, len: 16, mul: 25, div: 1000)),
+        KnownValue(unit: "710", did: "1512", label: "Batteriets energi (gateway)", weight: 1, decode: n("%.1f kWh", len: 16, div: 40)),
+        KnownValue(unit: "710", did: "2AB2", label: "Batteriets største energiindhold", weight: 1, decode: n("%.1f kWh", len: 32, div: 1310.77)),
+        KnownValue(unit: "710", did: "2AB6", label: "Bilens viste rækkevidde", weight: 2, decode: n("%.0f", len: 16)),
+        KnownValue(unit: "710", did: "2AB5", label: "Bilens rækkevidde-estimat", weight: 1, decode: n("%.0f km", bix: 32, len: 16)),
+        KnownValue(unit: "710", did: "2AB4", label: "Bilens reserve-estimat", weight: 1, decode: n("%.0f km", bix: 16, len: 16)),
+        KnownValue(unit: "710", did: "2AB7", label: "Bilens snitforbrug (kategori 0–3)", weight: 1) { b in
+            let v = (0..<4).compactMap { num(b, bix: $0 * 16, len: 16, div: 10) }
+            return v.isEmpty ? nil : v.map { String(format: "%.1f", $0) }.joined(separator: " · ")
+        },
+        KnownValue(unit: "710", did: "2A15", label: "Energibalance, sidste kørsel", weight: 1, decode: n("%.2f Ah", len: 16, div: 100, signed: true)),
+        KnownValue(unit: "710", did: "2AF7", label: "12 V-batteri", weight: 1) { b in
+            guard let v = num(b, len: 16, div: 1000, add: 4) else { return nil }
+            var t = String(format: "%.2f V", v)
+            if let a = num(b, bix: 16, len: 32, div: 1000, signed: true) { t += String(format: " · %.1f A", a) }
+            if let soc = num(b, bix: 56, len: 8) { t += String(format: " · %.0f %%", soc) }
+            return t
+        },
+        KnownValue(unit: "710", did: "2A53", label: "DC-DC (gateway)", weight: 1) { b in
+            guard let v = num(b, len: 8, div: 10), let a = num(b, bix: 8, len: 16, add: -511) else { return nil }
+            return String(format: "%.1f V · %.0f A", v, a)
+        },
     ]
 
     /// Read order: each value as often as its weight.
@@ -108,22 +158,34 @@ struct KnownValues: Codable {
     }()
 
     /// Dropped: asked three times without one answer.
-    private func dead(_ k: KnownValue) -> Bool { (asked[k.key] ?? 0) >= 3 && !answered.contains(k.key) }
+    /// Dropped: a unit that never answered (6 tries, and 6 more 29-bit for a short id), or a
+    /// value its answering unit refused three times.
+    private func dead(_ k: KnownValue) -> Bool {
+        if unitMode[k.unit] == nil { return (unitAsked[k.unit] ?? 0) >= (k.shortId ? 12 : 6) }
+        return (asked[k.key] ?? 0) >= 3 && !answered.contains(k.key)
+    }
 
-    mutating func next() -> KnownValue? {
+    /// The next read and whether to address a short id as 29-bit (evDash) instead of 11-bit.
+    mutating func next() -> (value: KnownValue, use29: Bool)? {
         for _ in 0..<Self.order.count {
             turn = (turn + 1) % Self.order.count
             let k = Self.list[Self.order[turn]]
-            if !dead(k) { asked[k.key, default: 0] += 1; return k }
+            guard !dead(k) else { continue }
+            let n = unitAsked[k.unit, default: 0]
+            unitAsked[k.unit] = n + 1
+            if unitMode[k.unit] != nil { asked[k.key, default: 0] += 1 }
+            return (k, k.shortId && (unitMode[k.unit] ?? (n >= 6)))
         }
         return nil
     }
 
     /// Records an answer; returns the decoded text on success.
     @discardableResult
-    mutating func record(_ k: KnownValue, reply: String) -> String? {
-        guard let bytes = BusSurvey.message(reply: reply, header: k.rx), bytes.count >= 3, bytes[0] == 0x62,
-              String(format: "%02X%02X", bytes[1], bytes[2]) == k.did else { return nil }
+    mutating func record(_ k: KnownValue, use29: Bool, reply: String) -> String? {
+        guard let bytes = BusSurvey.message(reply: reply, header: use29 ? k.rx29 : k.rx), bytes.count >= 1 else { return nil }
+        // Any answer, also a refusal (7F 22 xx), shows the unit and its addressing work.
+        if unitMode[k.unit] == nil { unitMode[k.unit] = use29 }
+        guard bytes.count >= 3, bytes[0] == 0x62, String(format: "%02X%02X", bytes[1], bytes[2]) == k.did else { return nil }
         let data = Array(bytes.dropFirst(3))
         answered.insert(k.key)
         hex[k.key] = data.prefix(16).map { String(format: "%02X", $0) }.joined()

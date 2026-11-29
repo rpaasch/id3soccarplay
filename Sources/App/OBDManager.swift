@@ -747,12 +747,13 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     /// One known-value read (see KnownValues), with the same header switch as the survey; the
     /// tick restores the BMS header right after.
     private func knownLocked() -> Bool {
-        guard let k = known.next() else { return false }
+        guard let req = known.next() else { return false }
+        let k = req.value, use29 = req.use29
         let read = {
             self.send("22" + k.did) { reply in
                 let isNew = self.known.hex[k.key] == nil
-                if let text = self.known.record(k, reply: reply), isNew {
-                    self.log("OBD known \(k.key) \(k.label) = \(text)")
+                if let text = self.known.record(k, use29: use29, reply: reply), isNew {
+                    self.log("OBD known \(k.key) \(k.label) = \(text)\(k.shortId ? (use29 ? " (29-bit)" : " (11-bit)") : "")")
                 }
                 if k.unit == BusSurvey.homeEcu, BusSurvey.compact(reply).contains("17FE007B") { self.carAnswered(true) }
             }
@@ -762,7 +763,14 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             return true
         }
         headerForeign = true
-        send("ATSH" + k.tx) { _ in self.send("ATCRA" + k.rx) { _ in read() } }
+        if k.shortId && !use29 {
+            // 11-bit CAN for this read (OBDb); the tick switches back to 29-bit (ATSP7) right after.
+            protocolForeign = true
+            send("ATSP6") { _ in self.send("ATSH" + k.tx) { _ in self.send("ATCRA" + k.rx) { _ in read() } } }
+        } else {
+            let tx = k.shortId ? k.tx29 : k.tx, rx = k.shortId ? k.rx29 : k.rx
+            send("ATSH" + tx) { _ in self.send("ATCRA" + rx) { _ in read() } }
+        }
         return true
     }
 
@@ -961,6 +969,8 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     }
 
     // MARK: Energy counters (1E2D / 1E2C)
+    // OBDb names these the lowest / highest cell state of charge in 0.01 % steps; the learned
+    // ~8.8 Wh per step matches 0.01 % of the gross battery, so they work as fine energy gauges.
 
     static let energyDIDs = ["1E2D", "1E2C"]
     private var counters: [String: EnergyCounter] = EnergyCounter.load()
