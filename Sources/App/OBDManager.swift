@@ -106,8 +106,11 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     /// The dongle may only talk while a drive is active (CarPlay connected). In case an end event
     /// was missed, the drive also expires 2 hours after the car last moved; any length of drive
     /// keeps it alive (the timestamp is renewed while moving).
-    private var driveActive: Bool {
-        guard let d = UserDefaults.standard.object(forKey: Self.driveKey) as? Date else { return false }
+    private var driveActive: Bool { Self.driveFlagged }
+
+    /// A CarPlay drive ("Start kørsel") is active, as persisted; readable from anywhere.
+    nonisolated static var driveFlagged: Bool {
+        guard let d = UserDefaults.standard.object(forKey: driveKey) as? Date else { return false }
         return Date().timeIntervalSince(d) < 2 * 3600
     }
 

@@ -67,6 +67,9 @@ final class GPSRecorder: NSObject, CLLocationManagerDelegate {
     private var lastPlace: LogPlace?
     /// Last good position before the segment started (the parking spot you drove off from).
     private var parkedPlace: LogPlace?
+    /// The segment overlapped a CarPlay drive. Without one it was not the car (train, bus,
+    /// someone else's car), so it goes neither to the Kørebog nor to the Worker.
+    private var segInCar = false
 
     private(set) var lastUploadNote = ""
 
@@ -201,10 +204,12 @@ final class GPSRecorder: NSObject, CLLocationManagerDelegate {
                 segFrom = parkedPlace ?? lastPlace
                 idleTail = 0
                 refAlt = nil
+                segInCar = false
                 SharedLog.shared.log("GPS: driving started", category: "gps")
             }
         }
         guard var s = seg else { lastFix = f.t; return }
+        if driveSince != nil || OBDManager.driveFlagged { segInCar = true }
         if let prev = lastFix {
             let dt = f.t.timeIntervalSince(prev)
             if dt > 0 && dt < 30 {
@@ -236,6 +241,12 @@ final class GPSRecorder: NSObject, CLLocationManagerDelegate {
         if let lm = lastMoving, lm < s.end { s.end = lm }
         idleTail = 0
         guard s.km >= 1 else { return }
+        guard segInCar || driveSince != nil || OBDManager.driveFlagged else {
+            segFrom = nil
+            SharedLog.shared.log(String(format: "GPS: segment %.1f km without CarPlay ignored (not the car)", s.km), category: "gps")
+            return
+        }
+        segInCar = false
         DriveLog.shared.addDrive(start: s.start, end: s.end, km: s.km, from: segFrom, to: lastPlace)
         segFrom = nil
         SharedLog.shared.log(String(format: "GPS: segment %.1f km, +%.0f/-%.0f m", s.km, s.gainM, s.lossM), category: "gps")
