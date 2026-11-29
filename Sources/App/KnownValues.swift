@@ -83,6 +83,27 @@ struct KnownValues: Codable {
             guard b.count >= 2 else { return nil }
             return [0x08: "P", 0x05: "D", 0x0C: "B", 0x07: "R", 0x06: "N"][Int(b[1])] ?? String(format: "%02X", b[1])
         },
+        // Drive: motor (76 = drive control, 7C = rear motor electronics, formulas unconfirmed in
+        // OBDb for 7C, so raw until a drive shows the scale).
+        KnownValue(unit: "76", did: "033B", label: "Motormoment (bag)", weight: 3, decode: n("%.0f Nm", len: 16, signed: true)),
+        KnownValue(unit: "76", did: "29D4", label: "Ønsket motormoment", weight: 1, decode: n("%.1f Nm", len: 16, div: 10)),
+        KnownValue(unit: "76", did: "3DF8", label: "Motoromdrejninger", weight: 2, decode: n("%.0f o/min", len: 16, div: 2, signed: true)),
+        KnownValue(unit: "76", did: "2055", label: "Køleblæser", weight: 1, decode: n("%.0f %%", len: 16, div: 100)),
+        KnownValue(unit: "76", did: "43B8", label: "Kølevæske ved DC-DC", weight: 1, decode: n("%.1f °C", len: 16, div: 10, signed: true)),
+        KnownValue(unit: "7B", did: "F40C", label: "Motoromdrejninger (BMS)", weight: 1, decode: n("%.0f o/min", len: 16, div: 4)),
+        KnownValue(unit: "7C", did: "4672", label: "Motortemperatur", weight: 2) { raw($0) },
+        KnownValue(unit: "7C", did: "2CCC", label: "Rotortemperatur (model)", weight: 1) { raw($0) },
+        KnownValue(unit: "7C", did: "4FAE", label: "Kølevæske ind til motor", weight: 1) { raw($0) },
+        KnownValue(unit: "7C", did: "0805", label: "Motorelektronik, temperatur 1", weight: 1) { raw($0) },
+        KnownValue(unit: "7C", did: "0806", label: "Motorelektronik, temperatur 2", weight: 1) { raw($0) },
+        KnownValue(unit: "7C", did: "1040", label: "Invertertab fase U", weight: 2) { raw($0) },
+        KnownValue(unit: "7C", did: "1041", label: "Invertertab fase V", weight: 2) { raw($0) },
+        KnownValue(unit: "7C", did: "1042", label: "Invertertab fase W", weight: 2) { raw($0) },
+        KnownValue(unit: "7C", did: "3EE9", label: "Mekanisk moment (beregnet)", weight: 2) { raw($0) },
+        KnownValue(unit: "7C", did: "0308", label: "Moment fra målte strømme", weight: 1) { raw($0) },
+        KnownValue(unit: "7C", did: "3E93", label: "Mellemkredsspænding", weight: 1) { raw($0) },
+        KnownValue(unit: "7C", did: "3E98", label: "Mellemkredsstrøm", weight: 2) { raw($0) },
+        KnownValue(unit: "7C", did: "40C8", label: "Motorhastighed (rad/s)", weight: 1) { raw($0) },
         // Battery controller (7B)
         KnownValue(unit: "7B", did: "1620", label: "Batteriets varmelegeme", weight: 3, decode: n("%.2f A", len: 8, div: 4)),
         KnownValue(unit: "7B", did: "189D", label: "Batteri-kølevæske ind/ud", weight: 2) { b in
