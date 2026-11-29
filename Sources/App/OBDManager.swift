@@ -744,8 +744,8 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         return true
     }
 
-    /// One known-value read (see KnownValues), with the same header switch as the survey; an
-    /// 11-bit unit also switches the dongle's protocol (ATSP6), restored by the tick.
+    /// One known-value read (see KnownValues), with the same header switch as the survey; the
+    /// tick restores the BMS header right after.
     private func knownLocked() -> Bool {
         guard let k = known.next() else { return false }
         let read = {
@@ -762,13 +762,7 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             return true
         }
         headerForeign = true
-        let header = { self.send("ATSH" + k.tx) { _ in self.send("ATCRA" + k.rx) { _ in read() } } }
-        if k.is11bit {
-            protocolForeign = true
-            send("ATSP6") { _ in header() }
-        } else {
-            header()
-        }
+        send("ATSH" + k.tx) { _ in self.send("ATCRA" + k.rx) { _ in read() } }
         return true
     }
 

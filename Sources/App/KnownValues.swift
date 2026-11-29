@@ -15,8 +15,9 @@
 import Foundation
 
 struct KnownValue: Sendable {
-    /// Unit: two hex digits = 29-bit address 17FC00xx (answer 17FE00xx); three = 11-bit id
-    /// (answer at id + 0x6A, e.g. 746 -> 7B0).
+    /// Unit: two hex digits = 29-bit address 17FC00xx (answer 17FE00xx); three = the short id
+    /// as a 29-bit address 00000xxx (answer at id + 0x6A, e.g. 00000746 -> 000007B0). Both stay
+    /// on protocol 7, as evDash and the community list do.
     let unit: String
     let did: String
     let label: String
@@ -24,9 +25,9 @@ struct KnownValue: Sendable {
     let weight: Int
     let decode: @Sendable ([UInt8]) -> String?
 
-    var is11bit: Bool { unit.count == 3 }
-    var tx: String { is11bit ? unit : "17FC00" + unit }
-    var rx: String { is11bit ? String(format: "%03X", (Int(unit, radix: 16) ?? 0) + 0x6A) : "17FE00" + unit }
+    var shortId: Bool { unit.count == 3 }
+    var tx: String { shortId ? "00000" + unit : "17FC00" + unit }
+    var rx: String { shortId ? String(format: "%08X", (Int(unit, radix: 16) ?? 0) + 0x6A) : "17FE00" + unit }
     var key: String { unit + ":" + did }
 }
 
@@ -65,7 +66,12 @@ struct KnownValues: Codable {
         KnownValue(unit: "7B", did: "743B", label: "Batteriets kølepumpe", weight: 1) { f(u($0, 0, 1), "%.0f %%") },
         KnownValue(unit: "7B", did: "7448", label: "Driftstilstand", weight: 1) { b in
             guard let m = b.first else { return nil }
-            return [0: "standby", 1: "kører"][Int(m)] ?? "\(m)"
+            return [0: "standby", 1: "kører", 4: "AC-ladning", 6: "DC-ladning"][Int(m)] ?? "\(m)"
+        },
+        KnownValue(unit: "7B", did: "1E32", label: "Batteriet i alt: ladet / brugt", weight: 1) { b in
+            guard let c = u(b, 8, 4), let d = u(b, 12, 4) else { return nil }
+            let used = abs(Double(Int32(bitPattern: UInt32(d))))
+            return String(format: "%.0f / %.0f kWh", c / 8583.07123641215, used / 8583.07123641215)
         },
         KnownValue(unit: "7B", did: "1E0F", label: "Laveste celletemperatur", weight: 1) { f(u($0, 0, 2).map { $0 / 64 }, "%.1f °C") },
         KnownValue(unit: "7B", did: "1E1B", label: "Grænse for opladning", weight: 1) { f(u($0, 0, 2).map { $0 / 5 }, "%.0f A") },
@@ -78,6 +84,7 @@ struct KnownValues: Codable {
         KnownValue(unit: "746", did: "2613", label: "Kabinetemperatur", weight: 2) { f(u($0, 0, 2).map { $0 / 5 - 40 }, "%.1f °C") },
         KnownValue(unit: "746", did: "0800", label: "Klimakompressor", weight: 3) { raw($0) },
         KnownValue(unit: "746", did: "0801", label: "Kabinens varmelegeme (PTC)", weight: 3) { raw($0) },
+        KnownValue(unit: "746", did: "F449", label: "Speederpedal", weight: 1) { f(u($0, 0, 1).map { $0 / 2.55 }, "%.0f %%") },
         KnownValue(unit: "746", did: "42DB", label: "CO₂ i kabinen", weight: 1) { f(u($0, 1, 1).map { $0 * 100 }, "%.0f ppm") },
         KnownValue(unit: "746", did: "263B", label: "Recirkulation", weight: 1) { b in
             guard let m = b.first else { return nil }
@@ -88,8 +95,8 @@ struct KnownValues: Codable {
         KnownValue(unit: "746", did: "3AE0", label: "Sædevarme højre", weight: 1) { raw($0) },
         // Gateway (11-bit 710)
         KnownValue(unit: "710", did: "2AB8", label: "Energi i batteriet", weight: 1) { raw($0) },
-        KnownValue(unit: "710", did: "2AB2", label: "Batteriets største energiindhold", weight: 1) { raw($0) },
-        KnownValue(unit: "710", did: "2AF7", label: "12 V-batteri", weight: 1) { raw($0) },
+        KnownValue(unit: "710", did: "2AB2", label: "Batteriets største energiindhold", weight: 1) { f(u($0, 0, 4).map { $0 / 1310.77 }, "%.1f kWh") },
+        KnownValue(unit: "710", did: "2AF7", label: "12 V-batteri", weight: 1) { f(u($0, 0, 2).map { $0 / 1024 + 4.26 }, "%.2f V") },
     ]
 
     /// Read order: each value as often as its weight.
