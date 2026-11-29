@@ -133,11 +133,34 @@ struct DriveStatsView: View {
             buckets[d, default: 0] += e.km
         }
         let rows = buckets.sorted { $0.key < $1.key }
+        // The whole period on the axis, one label per day / month. Left to itself, Charts put a
+        // tick at midnight and noon, so every date showed twice ("28. nov., 00" / "…, 12").
+        let first = rows.first?.key ?? .now
+        let lastStart = rows.last?.key ?? .now
+        let span = interval ?? DateInterval(start: first, end: cal.date(byAdding: unit, value: 1, to: lastStart) ?? lastStart)
+        let months = cal.dateComponents([.month], from: span.start, to: span.end).month ?? 1
+        let step: Int
+        let fmt: Date.FormatStyle
+        switch period {
+        case .week: step = 1; fmt = .dateTime.weekday(.abbreviated)
+        case .month: step = 5; fmt = .dateTime.day()
+        case .year: step = 1; fmt = .dateTime.month(.narrow)
+        case .all: step = max(1, months / 6); fmt = .dateTime.month(.abbreviated).year(.twoDigits)
+        }
         return Card(title: byDay ? "Km pr. dag" : "Km pr. måned", symbol: "chart.bar.fill") {
             Chart(rows, id: \.key) { row in
-                BarMark(x: .value("Dato", row.key, unit: byDay ? .day : .month), y: .value("km", row.value))
+                BarMark(x: .value("Dato", row.key, unit: unit), y: .value("km", row.value))
                     .foregroundStyle(.teal.gradient)
                     .cornerRadius(3)
+            }
+            .chartXScale(domain: span.start...span.end)
+            .chartXAxis {
+                AxisMarks(values: .stride(by: unit, count: step)) { v in
+                    AxisGridLine()
+                    AxisValueLabel(centered: true) {
+                        if let d = v.as(Date.self) { Text(d.formatted(fmt.locale(DK.locale))) }
+                    }
+                }
             }
             .chartYAxisLabel("km")
             .frame(height: 160)
