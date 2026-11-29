@@ -1021,22 +1021,29 @@ function flushPend(trip, final) {
   trip.pend = { km: 0, ms: 0 };
 }
 
-async function finishTrip(env, trip, end) {
-  flushPend(trip, true);
-  try { await env.STATE.delete("trip_current"); } catch { /* best effort */ }
-  // Kept briefly so a CarPlay blip (end + start within a few minutes) can reopen the same trip.
-  await kvPut(env, "trip_last_closed", JSON.stringify({ trip, closedAt: Date.now() }));
-  await kvPut(env, "trip_last_end", JSON.stringify({ t: end.t }));
+// `fresh` (retry only): data just posted by the phone, newer than what KV may still return.
+async function finishTrip(env, trip, end, fresh = null) {
+  if (!fresh) {
+    flushPend(trip, true);
+    try { await env.STATE.delete("trip_current"); } catch { /* best effort */ }
+    // Kept briefly so a CarPlay blip (end + start within a few minutes) can reopen the same trip.
+    await kvPut(env, "trip_last_closed", JSON.stringify({ trip, closedAt: Date.now() }));
+    await kvPut(env, "trip_last_end", JSON.stringify({ t: end.t }));
+  }
+  const gpsSegs = fresh?.segs ?? (await env.STATE.get("gps_segments", "json"));
   let km = end.odo - trip.start.odo;
   const dSoc = trip.start.soc - end.soc;
   // VW's odometer can lag far behind (22 Nov: 10 km reported only after the trip ended). If the
   // battery clearly dropped, take the distance from the iPhone's GPS segments for the same time.
   let odoTo = end.odo;
   if (km < TRIP_MIN_KM && dSoc >= 0.02) {
-    const g = gpsFor({ start: trip.start.t, end: end.t, km: 0 }, await env.STATE.get("gps_segments", "json"));
+    const g = gpsFor({ start: trip.start.t, end: end.t, km: 0 }, gpsSegs);
     if (g && g.km >= TRIP_MIN_KM) { km = r1(g.km); odoTo = trip.start.odo + km; }
+    // The phone's GPS segment is often posted (or visible in KV) only after the trip was closed
+    // (29 Nov: 6.3 km dropped). Keep the trip so the next GPS post can finish it.
+    else if (!fresh) await kvPut(env, "trip_dropped", JSON.stringify({ trip, end, at: Date.now() }));
   }
-  if (km < TRIP_MIN_KM || dSoc < 0) return;
+  if (km < TRIP_MIN_KM || dSoc < 0) return null;
   const binKm = trip.binKm.slice();
   const binned = binKm.reduce((a, b) => a + b, 0);
   // Time on the road = start .. last movement (heating runs the whole time, also at lights).
@@ -1059,8 +1066,8 @@ async function finishTrip(env, trip, end) {
     predictedKwh: r1(predicted), predictedPer100: r1((predicted / km) * 100), ratio: Math.round((kwh / predicted) * 100) / 100,
     cold: coldStart, parkedH: trip.parkedH, odoFrom: trip.start.odo, odoTo, hours: Math.round(hours * 1000) / 1000,
   };
-  applyGps(rec, await env.STATE.get("gps_segments", "json"));
-  applyObd(rec, await env.STATE.get("obd_drives", "json"));
+  applyGps(rec, gpsSegs);
+  applyObd(rec, fresh?.drives ?? (await env.STATE.get("obd_drives", "json")));
   // What Maps was actually given for this trip: the physics prediction times the calibration
   // in force when the trip started (from the trips before it).
   const bandsBefore = await getBands(env, trips);
@@ -1073,6 +1080,18 @@ async function finishTrip(env, trip, end) {
   } else trips.push(rec);
   await kvPut(env, "trips", JSON.stringify(trips.slice(-100)));
   await recordBand(env, trips, bandsBefore);
+  return trips;
+}
+
+// A trip dropped for lack of distance gets a second chance once its GPS segment has arrived.
+async function retryDroppedTrip(env, segs, drives) {
+  const d = await env.STATE.get("trip_dropped", "json");
+  if (!d || !d.trip || !d.end) return null;
+  if (Date.now() - d.at > 6 * 3600 * 1000) { await env.STATE.delete("trip_dropped"); return null; }
+  const g = gpsFor({ start: d.trip.start.t, end: d.end.t, km: 0 }, segs);
+  if (!g || g.km < TRIP_MIN_KM) return null;
+  await env.STATE.delete("trip_dropped");
+  return finishTrip(env, d.trip, d.end, { segs, drives });
 }
 
 async function lateOdometer(env, snap, prevEntry) {
@@ -1230,10 +1249,11 @@ async function gpsEndpoint(request, env) {
     }
     segs.sort((a, b) => a.start - b.start);
     await kvPut(env, "gps_segments", JSON.stringify(segs.slice(-200)));
-    // Trips that already ended get their prediction redone from GPS.
-    const trips = (await env.STATE.get("trips", "json")) || [];
-    learnAux(trips);
     const drives = await env.STATE.get("obd_drives", "json");
+    const retried = await retryDroppedTrip(env, segs, drives);
+    // Trips that already ended get their prediction redone from GPS.
+    const trips = retried || (await env.STATE.get("trips", "json")) || [];
+    learnAux(trips);
     let changed = 0;
     for (const t of trips.slice(-20)) if (applyGps(t, segs)) { applyObd(t, drives); changed++; }
     if (changed) await kvPut(env, "trips", JSON.stringify(trips));
