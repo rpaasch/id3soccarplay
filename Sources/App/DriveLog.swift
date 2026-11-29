@@ -53,22 +53,37 @@ enum RouteStore {
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }
-    private static func url(_ id: UUID) -> URL { dir.appendingPathComponent(id.uuidString + ".json") }
+    /// `estimate`: a road route worked out afterwards for a drive recorded before routes were kept.
+    private static func url(_ id: UUID, estimate: Bool = false) -> URL {
+        dir.appendingPathComponent(id.uuidString + (estimate ? ".est.json" : ".json"))
+    }
 
-    static func save(_ id: UUID, _ pts: [LogPlace]) {
+    static func save(_ id: UUID, _ pts: [LogPlace], estimate: Bool = false) {
         guard pts.count >= 2 else { return }
         let flat = pts.map { [($0.lat * 1e5).rounded() / 1e5, ($0.lon * 1e5).rounded() / 1e5] }
         if let d = try? JSONEncoder().encode(flat) {
-            try? d.write(to: url(id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try? d.write(to: url(id, estimate: estimate), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
     }
 
-    static func load(_ id: UUID) -> [LogPlace] {
-        guard let d = try? Data(contentsOf: url(id)), let flat = try? JSONDecoder().decode([[Double]].self, from: d) else { return [] }
+    static func load(_ id: UUID, estimate: Bool = false) -> [LogPlace] {
+        guard let d = try? Data(contentsOf: url(id, estimate: estimate)),
+              let flat = try? JSONDecoder().decode([[Double]].self, from: d) else { return [] }
         return flat.compactMap { $0.count == 2 ? LogPlace(lat: $0[0], lon: $0[1]) : nil }
     }
 
-    static func delete(_ id: UUID) { try? FileManager.default.removeItem(at: url(id)) }
+    static func delete(_ id: UUID) {
+        try? FileManager.default.removeItem(at: url(id))
+        try? FileManager.default.removeItem(at: url(id, estimate: true))
+    }
+
+    /// Points no closer than `metres` to each other.
+    static func thin(_ pts: [LogPlace], metres: Double = 50) -> [LogPlace] {
+        var out: [LogPlace] = []
+        for p in pts where out.last.map({ $0.distance(to: p) >= metres }) ?? true { out.append(p) }
+        if let l = pts.last, out.last != l { out.append(l) }
+        return out
+    }
 }
 
 struct SavedPlace: Codable, Sendable, Identifiable, Hashable {

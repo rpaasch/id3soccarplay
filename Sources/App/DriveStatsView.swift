@@ -26,9 +26,11 @@ struct DriveStatsView: View {
         let id: UUID
         let coords: [CLLocationCoordinate2D]
         let business: Bool
-        /// Only start and end known (drives before routes were kept): drawn as a dashed line.
-        let straight: Bool
+        /// Worked out by Apple's routing for a drive recorded before routes were kept.
+        let estimated: Bool
     }
+    /// Bumped when the routes are complete, so the map fits them once instead of jumping.
+    @State private var fit = 0
 
     private var cal: Calendar { Calendar.current }
 
@@ -72,7 +74,22 @@ struct DriveStatsView: View {
             .frame(maxWidth: .infinity)
         }
         .background(Color(.systemGroupedBackground))
-        .task(id: period) { lines = loadLines(items) }
+        .task(id: period) {
+            let es = items
+            lines = loadLines(es)
+            fit += 1
+            // Older drives without a stored route: ask Apple's routing once each, then keep it.
+            var added = false
+            for e in es where !lines.contains(where: { $0.id == e.id }) {
+                if Task.isCancelled { return }
+                guard let pts = await RouteEstimator.route(for: e) else { continue }
+                lines.append(RouteLine(id: e.id, coords: pts.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) },
+                                       business: e.business, estimated: true))
+                added = true
+                try? await Task.sleep(for: .milliseconds(400)) // Apple limits route requests per minute
+            }
+            if added { fit += 1 }
+        }
         .task { trips = (try? await TripsClient.fetch().trips) ?? [] }
     }
 
@@ -93,22 +110,17 @@ struct DriveStatsView: View {
 
     private var mapCard: some View {
         Card(title: "Kort", symbol: "map",
-             info: "Alle ture i perioden. Blå = privat, turkis = tjenstlig. Stiplede streger er ældre ture, hvor kun start og mål er gemt. Ruterne gemmes kun på telefonen.") {
+             info: "Alle ture i perioden. Blå = privat, turkis = tjenstlig. Ældre ture, hvor kun start og mål er gemt, vises ad den vej Apple Kort ville køre, valgt så længden passer med turen. Ruterne gemmes kun på telefonen.") {
             Map(initialPosition: .automatic) {
                 ForEach(lines) { l in
-                    if l.straight {
-                        MapPolyline(coordinates: l.coords)
-                            .stroke(l.business ? Color.teal : Color.blue, style: StrokeStyle(lineWidth: 2, dash: [5, 5]))
-                    } else {
-                        MapPolyline(coordinates: l.coords)
-                            .stroke(l.business ? Color.teal : Color.blue, lineWidth: 3)
-                    }
+                    MapPolyline(coordinates: l.coords)
+                        .stroke((l.business ? Color.teal : Color.blue).opacity(l.estimated ? 0.7 : 1), lineWidth: 3)
                 }
             }
             .mapStyle(.standard(pointsOfInterest: .excludingAll))
             .frame(height: 320)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .id(period.rawValue + "\(lines.count)") // fit the new set of routes
+            .id(fit) // fit the new set of routes
         }
     }
 
@@ -312,16 +324,15 @@ struct DriveStatsView: View {
 
     // MARK: Helpers
 
+    /// Stored routes: the recorded one, else an estimate made earlier.
     private func loadLines(_ es: [DriveLogEntry]) -> [RouteLine] {
         es.compactMap { e in
-            let pts = RouteStore.load(e.id)
-            if pts.count >= 2 {
-                return RouteLine(id: e.id, coords: pts.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) },
-                                 business: e.business, straight: false)
-            }
-            guard let a = e.from, let b = e.to, a.distance(to: b) > 100 else { return nil }
-            return RouteLine(id: e.id, coords: [a, b].map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) },
-                             business: e.business, straight: true)
+            var pts = RouteStore.load(e.id)
+            let estimated = pts.count < 2
+            if estimated { pts = RouteStore.load(e.id, estimate: true) }
+            guard pts.count >= 2 else { return nil }
+            return RouteLine(id: e.id, coords: pts.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) },
+                             business: e.business, estimated: estimated)
         }
     }
 
@@ -364,7 +375,37 @@ struct DriveRouteMap: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .id(coords.count)
         .task(id: entry.id) {
-            coords = RouteStore.load(entry.id).map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+            var pts = RouteStore.load(entry.id)
+            if pts.count < 2 { pts = RouteStore.load(entry.id, estimate: true) }
+            if pts.count < 2 { pts = await RouteEstimator.route(for: entry) ?? [] }
+            coords = pts.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
         }
+    }
+}
+
+/// A road route for a drive recorded before routes were kept: Apple's driving directions from
+/// start to destination, choosing among the alternatives the one whose length is closest to the
+/// km the drive measured. Saved, so each drive is asked once.
+@MainActor
+enum RouteEstimator {
+    static func route(for e: DriveLogEntry) async -> [LogPlace]? {
+        let cached = RouteStore.load(e.id, estimate: true)
+        if cached.count >= 2 { return cached }
+        guard let a = e.from, let b = e.to, a.distance(to: b) > 150 else { return nil }
+        let req = MKDirections.Request()
+        req.source = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: a.lat, longitude: a.lon)))
+        req.destination = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: b.lat, longitude: b.lon)))
+        req.transportType = .automobile
+        req.requestsAlternateRoutes = true
+        guard let resp = try? await MKDirections(request: req).calculate() else { return nil }
+        let target = e.km * 1000
+        guard let best = resp.routes.min(by: { abs($0.distance - target) < abs($1.distance - target) }) else { return nil }
+        let n = best.polyline.pointCount
+        var coords = [CLLocationCoordinate2D](repeating: kCLLocationCoordinate2DInvalid, count: n)
+        best.polyline.getCoordinates(&coords, range: NSRange(location: 0, length: n))
+        let pts = RouteStore.thin(coords.map { LogPlace(lat: $0.latitude, lon: $0.longitude) })
+        guard pts.count >= 2 else { return nil }
+        RouteStore.save(e.id, pts, estimate: true)
+        return pts
     }
 }
