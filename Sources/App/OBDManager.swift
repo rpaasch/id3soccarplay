@@ -129,6 +129,7 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     private func stopDriveLocked(reason: String) {
         UserDefaults.standard.removeObject(forKey: Self.driveKey)
         silentStop = true
+        socHistory.removeAll()
         log("OBD: stopped until next drive (\(reason))")
         finishDriveAggregateLocked()
         huntReportLocked(force: true)
@@ -851,6 +852,25 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     /// Recent BMS readings, so a cloud value can be paired with what the BMS said at that moment.
     private var bmsHistory: [(t: TimeInterval, bms: Double)] = []
 
+    /// Display-SoC history of this drive, for the drop rate Maps' look-ahead uses.
+    private var socHistory: [(t: TimeInterval, pct: Double)] = []
+
+    /// Least-squares slope of the last 6 min of display SoC, as a drop per minute (0.0-1.0).
+    /// Needs >= 3 min of data; capped at 2 pp/min (a misread must not run away).
+    private func dropRate(_ pct: Double) -> Double? {
+        let now = Date().timeIntervalSince1970
+        socHistory.append((now, pct))
+        socHistory.removeAll { now - $0.t > 360 }
+        guard let first = socHistory.first, now - first.t >= 180, socHistory.count >= 10 else { return nil }
+        let n = Double(socHistory.count)
+        let mt = socHistory.reduce(0) { $0 + $1.t } / n, mp = socHistory.reduce(0) { $0 + $1.pct } / n
+        let stt = socHistory.reduce(0) { $0 + ($1.t - mt) * ($1.t - mt) }
+        guard stt > 0 else { return nil }
+        let slope = socHistory.reduce(0) { $0 + ($1.t - mt) * ($1.pct - mp) } / stt // pp per s
+        let drop = -slope * 60 / 100
+        return drop > 0 ? min(0.02, drop) : nil
+    }
+
     private struct Calibration: Codable { var slope: Double; var intercept: Double; var pairs: Int }
 
     private func calibration() -> Calibration {
@@ -940,7 +960,7 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             lastValidated = cal.pairs >= 10
         }
         state = String(format: "live: %.1f %%", pct) + (lastValidated ? "" : " (afventer sammenligning med Smartcar)")
-        let reading = OBDReading(soc: pct / 100, at: Date(), validated: lastValidated)
+        let reading = OBDReading(soc: pct / 100, at: Date(), validated: lastValidated, dropPerMin: dropRate(pct))
         // Keychain write at most every 10 s, or immediately on a whole-percent change.
         let changed = (SharedStore.codable(.obdReading) as OBDReading?).map { Int($0.soc * 100) != Int(pct) || $0.validated != lastValidated } ?? true
         if changed || Date().timeIntervalSince(lastKeychainWrite) >= 10 {

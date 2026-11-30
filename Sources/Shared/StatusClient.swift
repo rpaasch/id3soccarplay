@@ -139,7 +139,12 @@ enum StateProvider {
             if let e = s.socEstimate { v.stateOfCharge = e; v.socEstimated = true }
         } else if let r: OBDReading = SharedStore.codable(.obdReading), r.isFreshAndValid, r.at > s.measuredAt {
             // Live from the car via the dongle (seconds old) beats any projection.
-            v.stateOfCharge = r.soc
+            // iOS wakes this extension only when Maps polls (about every 2 min, 30 Nov log), so
+            // the value Maps gets is kept for ~2 min while the car keeps using energy: Maps sat up
+            // to 1 pp above the dashboard and stepped down after it. Send the value of 1 min from
+            // now (the middle of the interval), at most 1 pp ahead.
+            let lead = r.dropPerMin.map { min(0.01, $0 * (1 + Date().timeIntervalSince(r.at) / 60)) } ?? 0
+            v.stateOfCharge = max(0, r.soc - lead)
             v.measuredAt = r.at
             v.socEstimated = false
             v.obdLive = true

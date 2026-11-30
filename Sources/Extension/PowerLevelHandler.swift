@@ -8,8 +8,9 @@
 //  no real data at all we answer `.failure` rather than invent a number.
 //
 //  While Maps is subscribed (navigation), ONE background loop re-reads the state
-//  every minute and pushes an update only when it matters: SoC moved by at least
-//  one percentage point, charging toggled, the dynamic numbers moved ~5 %, or a
+//  every 20-60 s (in practice iOS suspends it between Maps' own polls, about every
+//  2 min, so the SoC sent is projected 1 min ahead; see StateProvider) and pushes an
+//  update only when it matters: SoC moved by at least one percentage point, charging toggled, the dynamic numbers moved ~5 %, or a
 //  newer measurement arrived. Maps recalculates the route on every push, so we
 //  keep pushes rare.
 //
@@ -41,7 +42,7 @@ final class PowerLevelHandler: NSObject, INGetCarPowerLevelStatusIntentHandling,
         let s = current.state
         let adjusted = profile.adjusted(with: s.model)
         SharedLog.shared.log(
-            "INGetCarPowerLevelStatus[handle] -> SoC \(Int((s.stateOfCharge * 100).rounded()))% "
+            "INGetCarPowerLevelStatus[handle] -> SoC \(String(format: "%.1f", s.stateOfCharge * 100))% "
                 + "(\(current.origin.rawValue), measured \(Int(Date().timeIntervalSince(s.measuredAt) / 60)) min ago, "
                 + "charging \(s.isCharging)\(s.socEstimated == true ? ", estimated" : "")\(s.obdLive == true ? ", obd" : "")) in \(Int(Date().timeIntervalSince(t0) * 1000)) ms; model: \(adjusted.note)",
             category: "power"
@@ -146,7 +147,7 @@ private final class UpdateCoordinator: @unchecked Sendable {
                     lastPushed = s
                     lastPushAt = Date()
                     SharedLog.shared.log(
-                        "push -> SoC \(Int((s.stateOfCharge * 100).rounded()))% (\(Freshness.of(s).level), \(s.obdLive == true ? "obd" : current.origin.rawValue)\(s.socEstimated == true ? ", estimated" : "")\(s.rangeKm.map { ", range \(Int($0)) km" } ?? "")); model: \(adjusted.note)",
+                        "push -> SoC \(String(format: "%.1f", s.stateOfCharge * 100))% (\(Freshness.of(s).level), \(s.obdLive == true ? "obd" : current.origin.rawValue)\(s.socEstimated == true ? ", estimated" : "")\(s.rangeKm.map { ", range \(Int($0)) km" } ?? "")); model: \(adjusted.note)",
                         category: "power"
                     )
                 }

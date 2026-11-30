@@ -935,6 +935,8 @@ const speedBin = (kmh) => Math.max(0, Math.min(9, Math.floor(kmh / 20)));
 // on top of the steady heating. ~100 W per degree below 15 C, 0.5-2.5 kW.
 const COLD_PARK_H = 1;
 const WARMUP_H = 0.25;
+// Trip length over which the remaining warm-up energy is spread for Maps (see buildModel).
+const COLD_SPREAD_H = 1;
 function coldBoostKw(tempC) {
   const T = typeof tempC === "number" ? tempC : 8;
   return learnedBoostKw(T) ?? Math.min(2.5, Math.max(0.5, 0.1 * (15 - T)));
@@ -1775,17 +1777,19 @@ async function buildModel(env, snap, ctx) {
   }
   try { model.chargeCurves = await allChargeCurves(env); } catch (_) { /* chart only */ }
   model.batteryWarm = warm;
-  // Cold start: extra heating power while the car warms up. Applies when planning from a car
-  // that has been parked >= 1 h, and during the first 15 min of a trip that started cold. Maps
-  // applies it to the whole route; the extension's next push removes it once warmed up.
+  // Cold start: extra heating power while the car warms up (first 15 min after >= 1 h parked).
+  // Maps applies aux power to the WHOLE route, so the full boost made it start several pp too low
+  // and then jump when the boost ended (30 Nov: aux 3500 -> 1955 W, mean 25.1 -> 22.6 after
+  // 15 min). Instead the warm-up energy still to come is spread over an assumed hour of driving:
+  // a quarter of the boost when planning, fading linearly to zero by the end of the warm-up.
   if (model.auxPowerW) {
     const now = Date.now();
     const parkedH = recentDrive ? (now - recentDrive.at) / 3600000 : null;
-    const cold = openTrip
-      ? isColdStart(openTrip.parkedH) && now - openTrip.start.t < WARMUP_H * 3600000
-      : isColdStart(parkedH);
-    if (cold) {
-      const boostW = Math.round(coldBoostKw(t) * 1000);
+    const remainingH = openTrip
+      ? (isColdStart(openTrip.parkedH) ? Math.max(0, WARMUP_H - (now - openTrip.start.t) / 3600000) : 0)
+      : (isColdStart(parkedH) ? WARMUP_H : 0);
+    if (remainingH > 0) {
+      const boostW = Math.round((coldBoostKw(t) * remainingH / COLD_SPREAD_H) * 1000 / 50) * 50;
       model.auxPowerW += boostW;
       model.coldStartBoostW = boostW;
       // Reflect it in the mean so the extension sees a model change and re-pushes when it ends.
