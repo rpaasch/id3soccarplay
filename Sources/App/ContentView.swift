@@ -511,18 +511,21 @@ struct ContentView: View {
 
     private var moreTab: some View {
         List {
-            gpsSection
-            obdSection
-            connectionSection
-            actionSection
+            if !hasToken { connectionSection }
             Section {
-                NavigationLink { LogView(entries: entries) } label: { Label("Log (\(entries.count))", systemImage: "doc.text.magnifyingglass") }
-                if let p = profile { row("Bil i Maps", "\(p.vehicle.mapsMake) \(p.vehicle.mapsModel) (maskering)") }
-                row("Siri-tilladelse", siriStatus)
+                gpsRow
+                obdRow
             }
-            Section("Om appen") {
+            logSection
+            Section {
+                NavigationLink {
+                    advancedPage.navigationTitle("Avanceret")
+                } label: {
+                    Label("Avanceret", systemImage: "wrench.and.screwdriver")
+                }
+            }
+            Section {
                 row("Version", appVersion)
-                row("Lavet af", "rpaasch")
             }
         }
         .refreshable { reload(); await Task { await refreshLive() }.value } // own task: SwiftUI cancels the refresh task when the view redraws
@@ -531,23 +534,63 @@ struct ContentView: View {
     @State private var obdOn = OBDManager.shared.enabled
     @State private var obd = OBDManager.shared.status()
 
-    private var obdSection: some View {
-        Section {
-            Toggle("Brug OBD-dongle", isOn: $obdOn)
+    private var gpsRow: some View {
+        HStack {
+            Toggle(isOn: $gpsOn) {
+                Label("GPS", systemImage: "location")
+            }
+            .onChange(of: gpsOn) { _, on in
+                GPSRecorder.shared.enabled = on
+                refreshGPSNote()
+            }
+            InfoButton(text: "Måler fart, højde og ruten til kørebogen. Vælg \"Altid\" som tilladelse, så turen måles uden at appen er åben. Ruterne bliver på telefonen; i loggen, der sendes til Workeren, er positionerne krypteret.\n\nTilladelse: \(GPSRecorder.shared.authorizationText)\nOptager nu: \(GPSRecorder.shared.isRecording ? "ja" : "nej")" + (gpsNote.isEmpty ? "" : "\n\(gpsNote)"))
+        }
+    }
+
+    private var obdRow: some View {
+        Group {
+            HStack {
+                Toggle(isOn: $obdOn) {
+                    Label("OBD-dongle", systemImage: "cable.connector")
+                }
                 .onChange(of: obdOn) { _, on in
                     OBDManager.shared.enabled = on
                     obd = OBDManager.shared.status()
                 }
+                InfoButton(text: "Kun læsning, kun mens bilen kører med CarPlay og er tændt (over 13 V). Stopper straks, når CarPlay afbryder.")
+            }
             if obdOn {
+                NavigationLink {
+                    obdPage.navigationTitle("OBD-dongle")
+                } label: {
+                    HStack {
+                        Text("Dongle")
+                        Spacer()
+                        Text(obd.lastSocPct.map { DK.num($0) + " %" } ?? obd.state)
+                            .foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+            }
+        }
+    }
+
+    private var obdPage: some View {
+        List {
+            Section {
                 row("Status", obd.state)
                 if let d = obd.device { row("Dongle", d) }
                 if let p = obd.lastSocPct { row("Batteri (live)", DK.num(p) + " %") }
                 row("Kontrolleret mod VW", obd.validated ? "ja" : "ikke endnu")
-                ForEach(obd.decoded) { d in row(d.label, d.value) }
-                if obd.power.count >= 2 { PowerChart(points: obd.power).padding(.vertical, 4) }
                 if let v = obd.volt12 { row("12 V-batteri", v) }
                 if let t = obd.lastAnswer { row("Sidste svar", t.formatted(date: .omitted, time: .standard)) }
-                if let c = obd.calibration { Text("Kalibrering: \(c)").font(.fig(.caption)).foregroundStyle(.secondary) }
+            }
+            if obd.power.count >= 2 {
+                Section { PowerChart(points: obd.power).padding(.vertical, 4) }
+            }
+            if !obd.decoded.isEmpty {
+                Section { ForEach(obd.decoded) { d in row(d.label, d.value) } }
+            }
+            Section {
                 if !obd.surveyValues.isEmpty {
                     NavigationLink {
                         List(obd.surveyValues) { d in row(d.label, d.value) }
@@ -556,29 +599,52 @@ struct ContentView: View {
                         Label("Fundne værdier (\(obd.surveyValues.count))", systemImage: "list.bullet.rectangle")
                     }
                 }
-                Button("Opdater") { obd = OBDManager.shared.status() }
+                if let c = obd.calibration { row("Kalibrering", c) }
             }
-        } header: {
-            Text("OBD-dongle")
-        } footer: {
-            Text("Kun læsning, kun mens bilen kører med CarPlay og er tændt (over 13 V). Stopper straks, når CarPlay afbryder.")
+        }
+        .refreshable { obd = OBDManager.shared.status() }
+        .onAppear { obd = OBDManager.shared.status() }
+    }
+
+    private var logSection: some View {
+        Section("Log") {
+            NavigationLink { LogView(entries: entries) } label: {
+                Label("Vis log", systemImage: "doc.text.magnifyingglass")
+            }
+            .badge(entries.count)
+            Button {
+                Task { await LogUploader.upload(force: true); logSentAt = LogUploader.lastSent; reload() }
+            } label: {
+                HStack {
+                    Label("Send til Workeren", systemImage: "arrow.up.circle")
+                    Spacer()
+                    if let t = logSentAt {
+                        Label(Calendar.current.isDateInToday(t) ? t.formatted(date: .omitted, time: .shortened)
+                                                                 : t.formatted(.dateTime.day().month().hour().minute()),
+                              systemImage: "checkmark.circle.fill")
+                            .labelStyle(.titleAndIcon)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .onAppear { logSentAt = LogUploader.lastSent }
+            Button { exportLog() } label: { Label("Eksportér…", systemImage: "square.and.arrow.up") }
         }
     }
 
-    private var gpsSection: some View {
-        Section("GPS-måling af kørsel") {
-            Toggle("Mål fart og højde med GPS", isOn: $gpsOn)
-                .onChange(of: gpsOn) { _, on in
-                    GPSRecorder.shared.enabled = on
-                    refreshGPSNote()
-                }
-            if gpsOn {
-                row("Tilladelse", GPSRecorder.shared.authorizationText)
-                row("Optager nu", GPSRecorder.shared.isRecording ? "ja" : "nej")
-                if !gpsNote.isEmpty { Text(gpsNote).font(.fig(.footnote)).foregroundStyle(.secondary) }
+    private var advancedPage: some View {
+        List {
+            connectionSection
+            Section("Maps og Siri") {
+                if let p = profile { row("Bil i Maps", "\(p.vehicle.mapsMake) \(p.vehicle.mapsModel)") }
+                row("Siri-tilladelse", siriStatus)
+                Button("Anmod om Siri-tilladelse") { requestSiri() }
+                Button("Send testinteraktion til Maps") { donateTestInteraction() }
+                Button("Hent status nu") { Task { await refreshLive() } }
             }
-            Text("Positioner bliver på telefonen. Vælg \"Altid\", så turen måles uden at appen er åben.")
-                .font(.fig(.footnote)).foregroundStyle(.secondary)
+            Section {
+                Button("Ryd log", role: .destructive) { SharedLog.shared.clear(); reload() }
+            }
         }
     }
 
@@ -587,14 +653,14 @@ struct ContentView: View {
     }
 
     private var connectionSection: some View {
-        Section("Forbindelse") {
+        Section("Status-token") {
             if hasToken {
-                row("Status-token", "gemt ✓")
+                row("Token", "gemt ✓")
             }
-            SecureField(hasToken ? "Nyt status-token (valgfrit)" : "Indsæt status-token", text: $tokenInput)
+            SecureField(hasToken ? "Nyt token (valgfrit)" : "Indsæt status-token", text: $tokenInput)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-            Button("Gem token og hent status") {
+            Button("Gem og hent status") {
                 let t = tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !t.isEmpty else { return }
                 SharedStore.setString(t, for: .statusToken)
@@ -602,32 +668,6 @@ struct ContentView: View {
                 tokenInput = ""
                 hasToken = true
                 Task { await refreshLive() }
-            }
-        }
-    }
-
-    private var actionSection: some View {
-        Section("Handlinger") {
-            Button("Anmod om Siri-tilladelse") { requestSiri() }
-            Button("Send testinteraktion til Maps/Siri") { donateTestInteraction() }
-            Button("Hent status nu") { Task { await refreshLive() } }
-            Button("Opdater log") { reload() }
-            Button("Eksportér log…") { exportLog() }
-            Button {
-                Task { await LogUploader.upload(force: true); logSentAt = LogUploader.lastSent; reload() }
-            } label: {
-                HStack {
-                    Text("Send log til Workeren")
-                    Spacer()
-                    if let t = logSentAt {
-                        Label(t.formatted(date: .abbreviated, time: .shortened), systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .onAppear { logSentAt = LogUploader.lastSent }
-            Button("Ryd log", role: .destructive) {
-                SharedLog.shared.clear(); reload()
             }
         }
     }
