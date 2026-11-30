@@ -102,8 +102,18 @@ jobs:
       - name: Fetch signing material (OIDC)
         run: |
           set -euo pipefail
-          OIDC=$(curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$OIDC_AUDIENCE" | python3 -c 'import sys,json;print(json.load(sys.stdin)["value"])')
+          # GitHub's token service sometimes answers empty (30 Nov, twice): retry before failing.
+          OIDC=""
+          for i in 1 2 3 4 5; do
+            OIDC=$(curl -sS --retry 3 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$OIDC_AUDIENCE" \
+              | python3 -c 'import sys,json
+          try: print(json.load(sys.stdin)["value"])
+          except Exception: pass' || true)
+            [ -n "$OIDC" ] && break
+            echo "OIDC token empty (attempt $i), retrying"; sleep $((i * 5))
+          done
+          [ -n "$OIDC" ] || { echo "::error::no OIDC token from GitHub"; exit 1; }
           mkdir -p "$RUNNER_TEMP/sign"
           code=$(curl -sS -o "$RUNNER_TEMP/sign/bundle.b64" -w "%{http_code}" \
             -H "Authorization: Bearer $OIDC" "$WORKER/ci/signing")
@@ -192,8 +202,18 @@ jobs:
         run: |
           set -euo pipefail
           IPA="$(ls "$RUNNER_TEMP/export"/*.ipa | head -1)"
-          OIDC=$(curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$OIDC_AUDIENCE" | python3 -c 'import sys,json;print(json.load(sys.stdin)["value"])')
+          # GitHub's token service sometimes answers empty (30 Nov, twice): retry before failing.
+          OIDC=""
+          for i in 1 2 3 4 5; do
+            OIDC=$(curl -sS --retry 3 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$OIDC_AUDIENCE" \
+              | python3 -c 'import sys,json
+          try: print(json.load(sys.stdin)["value"])
+          except Exception: pass' || true)
+            [ -n "$OIDC" ] && break
+            echo "OIDC token empty (attempt $i), retrying"; sleep $((i * 5))
+          done
+          [ -n "$OIDC" ] || { echo "::error::no OIDC token from GitHub"; exit 1; }
           resp=$(curl -sS --fail-with-body -X POST -H "Authorization: Bearer $OIDC" \
             --data-binary @"$IPA" \
             "$WORKER/ci/upload?build=${{ github.run_number }}&version=0.1.0")
