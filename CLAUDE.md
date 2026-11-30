@@ -19,7 +19,9 @@ by GitHub Actions (`.github/workflows/ios.yml`, workflow_dispatch with `sign=tru
 - Only `AT…` dongle settings and UDS ReadDataByIdentifier (`22` + 4 hex) are ever sent
   (`OBDManager.isAllowed`).
 - Only during a CarPlay drive, with the car on (12 V ≥ 13 V) and moving.
-- GPS positions never leave the phone; only aggregates go to the Worker.
+- GPS positions leave the phone only inside the log upload, encrypted on the phone (AES-GCM, key
+  from the status token; `LogUploader.swift`, read with `tools/readlog.mjs`). The Worker stores
+  ciphertext only. Everything else sent to the Worker is aggregates.
 
 ## Secrets
 

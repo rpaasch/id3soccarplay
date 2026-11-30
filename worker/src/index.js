@@ -1328,8 +1328,9 @@ function applyObd(rec, drives) {
   return true;
 }
 
-// The app's log (last 3 days, raw DEFLATE as NSData .zlib gives it), so it can be read without exporting
-// it by hand. Only the latest upload is kept. The phone masks anything coordinate-like.
+// The app's log (last 3 days). It contains GPS positions, so the phone encrypts it (AES-GCM, key
+// from the status token via HKDF; "ID3L1" + nonce | ciphertext | tag) and only ciphertext is
+// stored here. Only the latest upload is kept.
 async function logEndpoint(request, env) {
   const url = new URL(request.url);
   const token = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "") || url.searchParams.get("token");
@@ -1337,17 +1338,14 @@ async function logEndpoint(request, env) {
   if (request.method === "POST") {
     const buf = await request.arrayBuffer();
     if (buf.byteLength > 5 * 1024 * 1024) return new Response("too large", { status: 413 });
-    let text;
-    try {
-      text = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
-    } catch { return new Response("bad body", { status: 400 }); }
-    if (text.length > 20 * 1024 * 1024) return new Response("too large", { status: 413 });
-    await kvPut(env, "log_latest", text);
-    await kvPut(env, "log_meta", JSON.stringify({ at: Date.now(), bytes: text.length, lines: text.split("\n").length }));
+    if (new TextDecoder().decode(buf.slice(0, 5)) !== "ID3L1" || buf.byteLength < 5 + 28) return new Response("not an encrypted log", { status: 400 });
+    await kvPut(env, "log_latest", buf);
+    await kvPut(env, "log_meta", JSON.stringify({ at: Date.now(), bytes: buf.byteLength }));
     return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json" } });
   }
-  const text = (await env.STATE.get("log_latest")) || "";
-  return new Response(text, { headers: { "content-type": "text/plain; charset=utf-8" } });
+  const buf = await env.STATE.get("log_latest", "arrayBuffer");
+  if (!buf) return new Response("no log", { status: 404 });
+  return new Response(buf, { headers: { "content-type": "application/octet-stream" } });
 }
 
 async function obdEndpoint(request, env) {

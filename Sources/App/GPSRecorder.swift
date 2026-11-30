@@ -73,6 +73,8 @@ final class GPSRecorder: NSObject, CLLocationManagerDelegate {
     /// The segment's route (phone only, for the Kørebog map) and its top speed.
     private var segRoute: [LogPlace] = []
     private var segMaxKmh = 0.0
+    /// Last position line written to the log (once a minute while driving; the log upload is encrypted).
+    private var lastPosLogAt: Date?
 
     private(set) var lastUploadNote = ""
 
@@ -221,6 +223,11 @@ final class GPSRecorder: NSObject, CLLocationManagerDelegate {
             if segRoute.count > 4000 { segRoute = segRoute.enumerated().filter { $0.offset % 2 == 0 }.map(\.element) }
         }
         if validSpeed, f.speedAcc >= 0, f.speedAcc < 1.5 { segMaxKmh = max(segMaxKmh, f.speed * 3.6) }
+        if f.hAcc >= 0, f.hAcc < 50, lastPosLogAt.map({ f.t.timeIntervalSince($0) >= 60 }) ?? true {
+            lastPosLogAt = f.t
+            SharedLog.shared.log(String(format: "GPS pos %.5f,%.5f %.0f km/t alt %.0f m (±%.0f m)",
+                                        f.lat, f.lon, validSpeed ? f.speed * 3.6 : -1, f.alt, f.hAcc), category: "gps")
+        }
         if let prev = lastFix {
             let dt = f.t.timeIntervalSince(prev)
             if dt > 0 && dt < 30 {

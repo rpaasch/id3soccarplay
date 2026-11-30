@@ -4,12 +4,15 @@
 //
 //  Sends the shared log to the owner's own Worker (/log), so it can be read there instead of
 //  being exported and pasted by hand. Triggered after a drive and when the app is opened, at
-//  most every 30 min (always after a drive). The last 3 days are sent, zlib-compressed.
+//  most every 30 min (always after a drive). The last 3 days are sent, compressed and encrypted.
 //
-//  The log holds no positions (only SoC, OBD, model and trip numbers). As a safeguard anything
-//  that looks like a coordinate pair is masked before sending.
+//  The log contains GPS positions (once a minute while driving), so it is encrypted on the phone
+//  (AES-GCM, key derived from the status token with HKDF) and the Worker stores only ciphertext.
+//  Format: "ID3L1" + AES.GCM combined (12-byte nonce | ciphertext | 16-byte tag) of the
+//  raw-DEFLATE-compressed UTF-8 text.
 //
 
+import CryptoKit
 import Foundation
 
 enum LogUploader {
@@ -23,12 +26,13 @@ enum LogUploader {
         guard let token = SharedStore.string(.statusToken), !token.isEmpty else { return }
         let since = Date().addingTimeInterval(-3 * 24 * 3600)
         let df = ISO8601DateFormatter()
-        var text = SharedLog.shared.entries().filter { $0.date >= since }.map { e in
+        let text = SharedLog.shared.entries().filter { $0.date >= since }.map { e in
             "\(df.string(from: e.date)) [\(e.source.rawValue)/\(e.category)] \(e.message)"
         }.joined(separator: "\n")
-        text = mask(text)
         guard let raw = text.data(using: .utf8),
-              let body = try? (raw as NSData).compressed(using: .zlib) as Data else { return }
+              let packed = try? (raw as NSData).compressed(using: .zlib) as Data,
+              let sealed = try? AES.GCM.seal(packed, using: key(token)).combined else { return }
+        let body = Data("ID3L1".utf8) + sealed
         var request = URLRequest(url: endpoint, timeoutInterval: 30)
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -46,9 +50,8 @@ enum LogUploader {
         }
     }
 
-    /// Masks coordinate-like pairs ("55.12345, 12.34567").
-    static func mask(_ s: String) -> String {
-        s.replacingOccurrences(of: #"-?\d{1,3}\.\d{4,}\s*[,;/ ]\s*-?\d{1,3}\.\d{4,}"#,
-                               with: "[pos]", options: .regularExpression)
+    private static func key(_ token: String) -> SymmetricKey {
+        HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: Data(token.utf8)),
+                               salt: Data("id3maps-log-v1".utf8), info: Data("log".utf8), outputByteCount: 32)
     }
 }
