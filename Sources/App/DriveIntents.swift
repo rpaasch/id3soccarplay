@@ -68,6 +68,32 @@ struct MarkIssueIntent: AppIntent {
     }
 }
 
+/// "Hey Siri, ID3 ankomst" → "Hvor mange procent?" → "34": notes the arrival SoC Apple Maps
+/// shows right now, so its forecast can be compared with the real arrival and our model afterwards
+/// (Maps' own numbers can't be read by apps). The phrases avoid the word "Maps" so Siri doesn't
+/// open the Maps app; "ID3" is an alternative app name (INAlternativeAppNames in Info.plist).
+struct NoteMapsArrivalIntent: AppIntent {
+    static let title: LocalizedStringResource = "Notér ankomst"
+    static let description = IntentDescription("Skriver den ankomstprocent, Kort viser lige nu, i loggen med klokkeslæt.")
+    static let openAppWhenRun = false
+
+    @Parameter(title: "Procent", inclusiveRange: (0, 100),
+               requestValueDialog: "Hvor mange procent viser Kort ved ankomst?")
+    var percent: Int
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        var now = ""
+        if let r: OBDReading = SharedStore.codable(.obdReading), r.isFreshAndValid {
+            now = String(format: ", bil nu %.1f %% (obd)", r.soc * 100)
+        } else if let s: VehicleState = SharedStore.codable(.lastState) {
+            now = String(format: ", bil nu %.0f %% (VW, %.0f min gammel)", s.stateOfCharge * 100, Date().timeIntervalSince(s.measuredAt) / 60)
+        }
+        SharedLog.shared.log("USER NOTE: Kort siger ankomst \(percent) %\(now)", category: "mark")
+        return .result(dialog: "Noteret: \(percent) procent.")
+    }
+}
+
 struct ID3Shortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: StartDriveIntent(), phrases: ["Start kørsel i \(.applicationName)"],
@@ -76,6 +102,9 @@ struct ID3Shortcuts: AppShortcutsProvider {
                     shortTitle: "Slut kørsel", systemImageName: "parkingsign")
         AppShortcut(intent: MarkIssueIntent(), phrases: ["Fejl i \(.applicationName)", "Markér fejl i \(.applicationName)"],
                     shortTitle: "Markér fejl", systemImageName: "exclamationmark.bubble")
+        AppShortcut(intent: NoteMapsArrivalIntent(),
+                    phrases: ["\(.applicationName) ankomst", "\(.applicationName) notér ankomst", "Notér ankomst i \(.applicationName)"],
+                    shortTitle: "Notér ankomst", systemImageName: "flag.checkered")
     }
 }
 

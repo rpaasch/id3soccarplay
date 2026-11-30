@@ -8,6 +8,15 @@
 	<array>
 		<string>da</string>
 	</array>
+	<key>INAlternativeAppNames</key>
+	<array>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>ID3</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>I D tre</string>
+		</dict>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>ID.3 Maps</string>
 	<key>CFBundleExecutable</key>
