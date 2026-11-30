@@ -974,8 +974,14 @@ async function trackTrip(env, snap, prevEntry, tempC, log) {
   // CarPlay disconnected (Shortcuts "Slut kørsel"): the first measurement after that is the
   // trip's final state (VW reports SoC/odometer a minute or two after parking).
   if (trip && trip.endAt && now.t >= trip.endAt) {
-    const fresh = now.t - trip.endAt <= 15 * 60 * 1000 && snap.charging !== true && now.odo >= trip.last.odo;
-    await finishTrip(env, trip, fresh ? now : trip.lastDriving);
+    const soon = now.t - trip.endAt <= 15 * 60 * 1000 && now.odo >= trip.last.odo;
+    const fresh = soon && snap.charging !== true;
+    // Plugged in right at the destination: the first report is already "charging", but its
+    // odometer and (not yet risen) SoC are still the trip's end. 30 Nov: this report was
+    // discarded and the trip ended on an 8-min-old value (28 instead of 49 km, 41 instead of 39 %).
+    const pluggedIn = soon && snap.charging === true && now.soc <= trip.lastDriving.soc + 0.005;
+    await finishTrip(env, trip, fresh ? now
+      : pluggedIn ? { t: trip.endAt, soc: Math.min(now.soc, trip.lastDriving.soc), odo: now.odo } : trip.lastDriving);
     return;
   }
   // First close a trip whose last movement is long ago: the car slept in between, and this
@@ -1047,6 +1053,11 @@ async function finishTrip(env, trip, end, fresh = null) {
     else if (!fresh) await kvPut(env, "trip_dropped", JSON.stringify({ trip, end, at: Date.now() }));
   }
   if (km < TRIP_MIN_KM || dSoc < 0) return null;
+  // Safety net for a lagging odometer on longer trips too: GPS for the same time clearly longer.
+  {
+    const g = gpsFor({ start: trip.start.t, end: end.t, km: 0 }, gpsSegs);
+    if (g && g.km > km * 1.3 + 2) { km = r1(g.km); odoTo = trip.start.odo + km; }
+  }
   const binKm = trip.binKm.slice();
   const binned = binKm.reduce((a, b) => a + b, 0);
   // Time on the road = start .. last movement (heating runs the whole time, also at lights).
