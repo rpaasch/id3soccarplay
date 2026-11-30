@@ -23,6 +23,7 @@ struct ContentView: View {
     @State private var entries: [LogEntry] = []
     /// Set → the share sheet opens with exactly this file (sheet(item:) avoids the empty first sheet).
     @State private var exportFile: ExportFile?
+    @State private var logSentAt: Date?
     @State private var siriStatus = "unknown"
     @State private var trips: [Trip] = []
     @State private var tripsNote = ""
@@ -612,7 +613,19 @@ struct ContentView: View {
             Button("Hent status nu") { Task { await refreshLive() } }
             Button("Opdater log") { reload() }
             Button("Eksportér log…") { exportLog() }
-            Button("Send log til Workeren") { Task { await LogUploader.upload(force: true); reload() } }
+            Button {
+                Task { await LogUploader.upload(force: true); logSentAt = LogUploader.lastSent; reload() }
+            } label: {
+                HStack {
+                    Text("Send log til Workeren")
+                    Spacer()
+                    if let t = logSentAt {
+                        Label(t.formatted(date: .abbreviated, time: .shortened), systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .onAppear { logSentAt = LogUploader.lastSent }
             Button("Ryd log", role: .destructive) {
                 SharedLog.shared.clear(); reload()
             }

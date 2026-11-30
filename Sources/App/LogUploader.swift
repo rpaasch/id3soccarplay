@@ -19,6 +19,12 @@ enum LogUploader {
     private static let lastKey = "logUploadAt"
     private static let endpoint = URL(string: "https://id3.78fvr47qyz.workers.dev/log")!
 
+    /// When the Worker last confirmed an upload.
+    static var lastSent: Date? {
+        let t = UserDefaults.standard.double(forKey: lastKey)
+        return t > 0 ? Date(timeIntervalSince1970: t) : nil
+    }
+
     /// `force`: after a drive (ignores the 30-min throttle).
     static func upload(force: Bool = false) async {
         let last = UserDefaults.standard.double(forKey: lastKey)
@@ -42,6 +48,7 @@ enum LogUploader {
             let (_, response) = try await Net.data(for: request)
             if (response as? HTTPURLResponse)?.statusCode == 200 {
                 UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastKey)
+                SharedLog.shared.log("log uploaded: \(text.split(separator: "\n").count) lines, \(body.count / 1024) kB encrypted", category: "app")
             } else {
                 SharedLog.shared.log("log upload: HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)", category: "app")
             }
