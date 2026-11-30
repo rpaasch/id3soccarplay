@@ -612,6 +612,7 @@ struct ContentView: View {
             Button("Hent status nu") { Task { await refreshLive() } }
             Button("Opdater log") { reload() }
             Button("Eksportér log…") { exportLog() }
+            Button("Send log til Workeren") { Task { await LogUploader.upload(force: true); reload() } }
             Button("Ryd log", role: .destructive) {
                 SharedLog.shared.clear(); reload()
             }
@@ -682,6 +683,7 @@ struct ContentView: View {
             liveNote = ""
             if let r = try? await TripsClient.fetch() { trips = r.trips; bands = r.bands ?? []; tripsNote = "" } else { tripsNote = "Kunne ikke hente turene." }
             await GPSRecorder.shared.flushQueue()
+            await LogUploader.upload()
             refreshGPSNote()
         } catch {
             // A cancelled request is not a failure; keep what is shown.

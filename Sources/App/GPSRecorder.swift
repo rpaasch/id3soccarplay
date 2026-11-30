@@ -274,7 +274,12 @@ final class GPSRecorder: NSObject, CLLocationManagerDelegate {
         var queue = Self.loadQueue()
         queue.append(s)
         Self.saveQueue(Array(queue.suffix(50)))
-        Task { await flushQueue() }
+        Task {
+            await flushQueue()
+            // Give the trip close and the last Maps lines a few minutes, then send the log.
+            try? await Task.sleep(for: .seconds(180))
+            await LogUploader.upload(force: true)
+        }
     }
 
     // MARK: Upload (aggregates only)

@@ -41,6 +41,7 @@ export default {
       if (p === "/gps") return gpsEndpoint(request, env);
       if (p === "/drive") return driveEndpoint(request, env);
       if (p === "/obd") return obdEndpoint(request, env);
+      if (p === "/log") return logEndpoint(request, env);
       if (p === "/health") return new Response("ok", { status: 200 });
       return new Response("Not found", { status: 404 });
     } catch (e) {
@@ -1325,6 +1326,28 @@ function applyObd(rec, drives) {
   }
   if (rec.predictedKwh > 0) rec.ratio = Math.round((rec.kwh / rec.predictedKwh) * 100) / 100;
   return true;
+}
+
+// The app's log (last 3 days, raw DEFLATE as NSData .zlib gives it), so it can be read without exporting
+// it by hand. Only the latest upload is kept. The phone masks anything coordinate-like.
+async function logEndpoint(request, env) {
+  const url = new URL(request.url);
+  const token = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "") || url.searchParams.get("token");
+  if (!env.STATUS_TOKEN || token !== env.STATUS_TOKEN) return new Response("unauthorized", { status: 401 });
+  if (request.method === "POST") {
+    const buf = await request.arrayBuffer();
+    if (buf.byteLength > 5 * 1024 * 1024) return new Response("too large", { status: 413 });
+    let text;
+    try {
+      text = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).text();
+    } catch { return new Response("bad body", { status: 400 }); }
+    if (text.length > 20 * 1024 * 1024) return new Response("too large", { status: 413 });
+    await kvPut(env, "log_latest", text);
+    await kvPut(env, "log_meta", JSON.stringify({ at: Date.now(), bytes: text.length, lines: text.split("\n").length }));
+    return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json" } });
+  }
+  const text = (await env.STATE.get("log_latest")) || "";
+  return new Response(text, { headers: { "content-type": "text/plain; charset=utf-8" } });
 }
 
 async function obdEndpoint(request, env) {
