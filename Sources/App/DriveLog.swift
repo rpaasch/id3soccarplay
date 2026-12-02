@@ -43,6 +43,9 @@ struct DriveLogEntry: Codable, Sendable, Identifiable, Hashable {
     var binKm: [Double]?
     var maxKmh: Double?
     var climbM: Double?
+    /// Driven in another car with CarPlay (the OBD dongle, which sits only in the ID.3, was never
+    /// reached during the drive). Kept in the log, left out of the ID.3 statistics. Editable.
+    var otherCar: Bool?
 }
 
 /// The route of each drive, thinned to a point every ~50 m. Kept in its own file per drive on
@@ -138,9 +141,11 @@ final class DriveLog {
 
     /// A GPS segment ended: log it and look up the addresses.
     func addDrive(start: Date, end: Date, km: Double, from: LogPlace?, to: LogPlace?, route: [LogPlace] = [],
-                  binSec: [Double]? = nil, binKm: [Double]? = nil, maxKmh: Double? = nil, climbM: Double? = nil) {
+                  binSec: [Double]? = nil, binKm: [Double]? = nil, maxKmh: Double? = nil, climbM: Double? = nil,
+                  otherCar: Bool = false) {
         var e = DriveLogEntry(start: start, end: end, km: (km * 10).rounded() / 10, from: from, to: to)
         e.binSec = binSec; e.binKm = binKm; e.maxKmh = maxKmh; e.climbM = climbM
+        if otherCar { e.otherCar = true }
         RouteStore.save(e.id, route)
         e.fromText = from.flatMap(savedName) ?? ""
         e.toText = to.flatMap(savedName) ?? ""

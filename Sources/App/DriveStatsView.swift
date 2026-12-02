@@ -44,7 +44,7 @@ struct DriveStatsView: View {
     }
 
     private var items: [DriveLogEntry] {
-        log.entries.filter { e in interval.map { $0.contains(e.start) } ?? true }.sorted { $0.start < $1.start }
+        log.entries.filter { e in e.otherCar != true && (interval.map { $0.contains(e.start) } ?? true) }.sorted { $0.start < $1.start }
     }
 
     var body: some View {

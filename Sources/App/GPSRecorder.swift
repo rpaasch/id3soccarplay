@@ -274,9 +274,22 @@ final class GPSRecorder: NSObject, CLLocationManagerDelegate {
         var route = segRoute
         if let p = lastPlace, route.last.map({ $0.distance(to: p) >= 20 }) ?? true { route.append(p) }
         segRoute = []
+        // CarPlay also connects in other cars (1 Dec: two drives in a borrowed car). The dongle sits
+        // only in the ID.3: no contact from shortly before the drive to its end means another car.
+        let otherCar = OBDManager.shared.enabled
+            && !(OBDManager.lastContact.map { $0 >= s.start.addingTimeInterval(-10 * 60) && $0 <= s.end.addingTimeInterval(60) } ?? false)
         DriveLog.shared.addDrive(start: s.start, end: s.end, km: s.km, from: segFrom, to: lastPlace, route: route,
-                                 binSec: s.binSec, binKm: s.binKm, maxKmh: segMaxKmh > 0 ? segMaxKmh : nil, climbM: s.gainM)
+                                 binSec: s.binSec, binKm: s.binKm, maxKmh: segMaxKmh > 0 ? segMaxKmh : nil, climbM: s.gainM,
+                                 otherCar: otherCar)
         segFrom = nil
+        if otherCar {
+            SharedLog.shared.log(String(format: "GPS: segment %.1f km in another car (no dongle contact) – logged, not sent to the Worker", s.km), category: "gps")
+            Task {
+                try? await Task.sleep(for: .seconds(180))
+                await LogUploader.upload(force: true)
+            }
+            return
+        }
         SharedLog.shared.log(String(format: "GPS: segment %.1f km, +%.0f/-%.0f m", s.km, s.gainM, s.lossM), category: "gps")
         var queue = Self.loadQueue()
         queue.append(s)

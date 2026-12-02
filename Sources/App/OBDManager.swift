@@ -112,6 +112,14 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     /// keeps it alive (the timestamp is renewed while moving).
     private var driveActive: Bool { Self.driveFlagged }
 
+    /// Last time the dongle was connected or answered. It sits only in the ID.3, so a CarPlay drive
+    /// without any contact was in another car (GPSRecorder). Readable from anywhere.
+    nonisolated static var lastContact: Date? { UserDefaults.standard.object(forKey: contactKey) as? Date }
+    private static let contactKey = "obdLastContact"
+    private func noteContactLocked() {
+        if Date().timeIntervalSince(Self.lastContact ?? .distantPast) > 30 { UserDefaults.standard.set(Date(), forKey: Self.contactKey) }
+    }
+
     /// A CarPlay drive ("Start kørsel") is active, as persisted; readable from anywhere.
     nonisolated static var driveFlagged: Bool {
         guard let d = UserDefaults.standard.object(forKey: driveKey) as? Date else { return false }
@@ -445,6 +453,7 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         powerWin = PowerWindow(); lastPowerAt = nil; energyKwh = 0; energySignedKwh = 0; voltsAt = nil; drainUntil = nil
         state = "forbundet, finder kanal…"
         log("OBD: connected \(p.name ?? "?")")
+        noteContactLocked()
         p.discoverServices(nil)
     }
 
@@ -934,6 +943,7 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         okCount += 1
         carAnswered(true)
         lastAnswer = Date()
+        noteContactLocked()
         let bms = Double(byte) / 2.5
         bmsPct = bms
         if let residual = learnPair(bms: bms) {

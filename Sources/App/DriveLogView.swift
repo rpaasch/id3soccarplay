@@ -149,7 +149,7 @@ struct DriveLogView: View {
 
     private func row(_ e: DriveLogEntry) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: e.business ? "briefcase.fill" : "car")
+            Image(systemName: e.business ? "briefcase.fill" : e.otherCar == true ? "car.2" : "car")
                 .foregroundStyle(e.business ? Color.teal : Color.secondary)
                 .frame(width: 24)
                 .padding(.top, 2)
@@ -159,6 +159,9 @@ struct DriveLogView: View {
                 Text("\(e.fromText.isEmpty ? "ukendt start" : e.fromText) → \(e.toText.isEmpty ? "ukendt mål" : e.toText)")
                     .font(.fig(.callout)).foregroundStyle(.secondary)
                     .lineLimit(2)
+                if e.otherCar == true {
+                    Text("Anden bil").font(.fig(.caption)).foregroundStyle(.secondary)
+                }
                 if e.business {
                     Text(e.purpose.isEmpty ? "Formål mangler" : e.purpose)
                         .font(.fig(.caption))
@@ -224,6 +227,9 @@ private struct DriveEditor: View {
             Form {
                 Section {
                     Toggle(isOn: $entry.business) { Label("Tjenstlig kørsel", systemImage: "briefcase") }
+                    Toggle(isOn: Binding(get: { entry.otherCar == true }, set: { entry.otherCar = $0 ? true : nil })) {
+                        Label("Anden bil", systemImage: "car.2")
+                    }
                     if entry.business {
                         TextField("Formål (fx møde på Rådhuset)", text: $entry.purpose, axis: .vertical)
                         let recent = log.recentPurposes.filter { $0 != entry.purpose }
