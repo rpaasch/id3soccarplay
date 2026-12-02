@@ -1146,8 +1146,19 @@ async function lateOdometer(env, snap, prevEntry) {
 const BAND_KEEP = 15;
 const BAND_MIN_KM = 40;
 
+// Calibration works in SoC space: energy = SoC drop x capacity, as Maps computes the arrival SoC.
+// The dongle's energy counter reads 15-20 % lower than that (30 Nov - 2 Dec: 12.1 vs 13.9 kWh);
+// calibrating on it pulled the factor towards 1.0 while Maps' arrival was right with ~1.16.
+const socKwh = (x) => (typeof x.kwhSoc === "number" ? x.kwhSoc : x.kwh);
+const calRatio = (x) => (x.predictedKwh > 0 ? socKwh(x) / x.predictedKwh : 0);
+// Since the iPhone records the speed profile, a trip without it (phone not in the car or the app
+// not running, 1 Dec) has only the odometer's coarse bins: its prediction is too low. Leave it out.
+const GPS_SINCE = Date.UTC(2026, 10, 23);
+
 function tripCounts(x) {
-  return x.km >= 20 && x.predictedKwh > 0 && x.ratio > 0.5 && x.ratio < 2.5 && typeof x.tempC === "number";
+  const r = calRatio(x);
+  return x.km >= 20 && x.predictedKwh > 0 && r > 0.5 && r < 2.5 && typeof x.tempC === "number"
+    && (x.source === "gps" || x.start < GPS_SINCE);
 }
 
 // Insert or replace (by start time) one trip; a trip only ever sits in one band.
@@ -1156,7 +1167,7 @@ function upsertBand(bands, x) {
   if (!tripCounts(x)) return;
   const b = tempBand(x.tempC);
   const list = (bands[b] ||= []);
-  list.push({ s: x.start, km: r1(x.km), kwh: r1(x.kwh), pred: r1(x.predictedKwh) });
+  list.push({ s: x.start, km: r1(x.km), kwh: r1(socKwh(x)), pred: r1(x.predictedKwh) });
   list.sort((a, c) => a.s - c.s);
   bands[b] = list.slice(-BAND_KEEP);
 }
@@ -1394,11 +1405,13 @@ function joinShortStops(trips) {
     const p = out[out.length - 1];
     if (p && typeof t.start === "number" && typeof p.end === "number" && t.start - p.end <= 10 * 60e3 && t.start >= p.end - 60e3) {
       const km = p.km + t.km, kwh = p.kwh + t.kwh, predictedKwh = (p.predictedKwh || 0) + (t.predictedKwh || 0);
+      const kwhSoc = socKwh(p) + socKwh(t);
+      const source = p.source === "gps" && t.source === "gps" ? "gps" : (p.source !== "gps" ? p.source : t.source);
       const mapsKwh = typeof p.mapsKwh === "number" && typeof t.mapsKwh === "number" ? p.mapsKwh + t.mapsKwh : undefined;
       const tempC = typeof p.tempC === "number" && typeof t.tempC === "number" ? (p.tempC * p.km + t.tempC * t.km) / km : (p.tempC ?? t.tempC);
       const hours = (t.end - p.start) / 3600e3;
       out[out.length - 1] = {
-        ...p, end: t.end, km, kwh, predictedKwh, tempC, socTo: t.socTo,
+        ...p, end: t.end, km, kwh, kwhSoc, source, predictedKwh, tempC, socTo: t.socTo,
         ratio: predictedKwh > 0 ? Math.round(kwh / predictedKwh * 100) / 100 : p.ratio,
         kwhPer100: Math.round(kwh / km * 1000) / 10, predictedPer100: Math.round(predictedKwh / km * 1000) / 10,
         avgKmh: hours > 0 ? Math.round(km / hours) : p.avgKmh, joined: (p.joined || 1) + 1, mapsKwh,
@@ -1410,12 +1423,12 @@ function joinShortStops(trips) {
 
 function tripCalibration(trips, tempC) {
   // >= 20 km: SoC is reported in whole percent, so a 10 km trip (3 pp) is +-33 % uncertain.
-  const ok = joinShortStops(trips).filter((x) => x.km >= 20 && x.predictedKwh > 0 && x.ratio > 0.5 && x.ratio < 2.5);
+  const ok = joinShortStops(trips).filter((x) => tripCounts({ ...x, tempC: typeof x.tempC === "number" ? x.tempC : 0 }));
   const pick = (arr) => {
     const a = arr.slice(-10);
     const km = a.reduce((s, x) => s + x.km, 0);
     if (km < 40) return null;
-    const f = a.reduce((s, x) => s + x.kwh, 0) / a.reduce((s, x) => s + x.predictedKwh, 0);
+    const f = a.reduce((s, x) => s + socKwh(x), 0) / a.reduce((s, x) => s + x.predictedKwh, 0);
     return { factor: Math.round(f * 100) / 100, km: Math.round(km), n: a.length };
   };
   const near = typeof tempC === "number" ? pick(ok.filter((x) => typeof x.tempC === "number" && Math.abs(x.tempC - tempC) <= 4)) : null;
@@ -1534,9 +1547,13 @@ async function tripsEndpoint(request, env) {
   const bands = await getBands(env, trips);
   return new Response(JSON.stringify({
     // Shown as driven: parts split by a short stop are one trip; `counted` = used for calibration.
+    // Energy as the battery percentage shows it (SoC x capacity), the same as Maps and the
+    // calibration use; the dongle's own reading stays available as kwhObd.
     trips: joinShortStops(withMapsKwh(trips)).slice(-50).reverse().map((x) => ({
-      ...x, counted: x.km >= 20 && x.ratio > 0.5 && x.ratio < 2.5,
-      mapsPer100: r1((x.mapsKwh / x.km) * 100), mapsRatio: Math.round((x.kwh / x.mapsKwh) * 100) / 100,
+      ...x, kwh: r1(socKwh(x)), kwhPer100: r1((socKwh(x) / x.km) * 100),
+      ratio: Math.round(calRatio(x) * 100) / 100, kwhObd: x.kwhSource === "obd" ? x.kwh : undefined,
+      counted: tripCounts(x),
+      mapsPer100: r1((x.mapsKwh / x.km) * 100), mapsRatio: Math.round((socKwh(x) / x.mapsKwh) * 100) / 100,
     })),
     current: await env.STATE.get("trip_current", "json"),
     calibration: bandCalibration(bands, trips, t), temperatureC: t,
