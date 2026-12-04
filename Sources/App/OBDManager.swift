@@ -327,8 +327,10 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         return (last.v, (last.v - first.v) / dt)
     }
 
+    /// The full value reports were ~70 lines every 5 min and pushed the start of the day out of
+    /// the 1,500-line log (3-4 Dec). Now every 30 min and at the end of a drive.
     private func huntReportLocked(force: Bool = false) {
-        guard force || Date().timeIntervalSince(lastHuntReport) >= 5 * 60 else { return }
+        guard force || Date().timeIntervalSince(lastHuntReport) >= 30 * 60 else { return }
         lastHuntReport = Date()
         hunt.save()
         hunt.report().forEach { log($0) }
@@ -1054,6 +1056,7 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     private var powerSeries: [PowerPoint] = []
     private var energyWin: [String: (counts: Double, dt: Double, n: Int)] = [:]
     private var energyWinStart = Date()
+    private var lastEnergyLog = Date.distantPast
     private var lastPowerKw: Double?
 
     private var capacityWh: Double {
@@ -1077,7 +1080,10 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         }
         counters[did] = c
         guard now.timeIntervalSince(energyWinStart) >= 60 else { return }
-        for d in Self.energyDIDs {
+        // Logged every 5 min (the window stays 1 min for the power chart), to save log space.
+        let logNow = now.timeIntervalSince(lastEnergyLog) >= 5 * 60
+        if logNow { lastEnergyLog = now }
+        for d in Self.energyDIDs where logNow {
             guard let w = energyWin[d], w.dt > 0, let k = counters[d] else { continue }
             var line = String(format: "OBD energy %@: %.1f counts/min (%d reads)", d, w.counts / w.dt * 60, w.n)
             if let s = k.whPerCount(socNow: lastSocPct, capacityWh: capacityWh) {
