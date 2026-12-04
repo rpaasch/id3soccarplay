@@ -26,7 +26,9 @@ enum SharedConfig {
     static let keychainAccessGroup = "XY6GZ256WA.com.porsche.one.shared"
     static let logService = "com.porsche.one.log"
     /// Per process (app, extension, widget each keep their own ring buffer).
-    static let maxEntries = 1500
+    /// Entries are stored compactly (no id), so 4,000 fit where 1,500 did (4 Dec: a day's driving
+    /// filled 1,500 app lines by mid-afternoon).
+    static let maxEntries = 4000
 }
 
 /// One log line.
@@ -44,6 +46,34 @@ struct LogEntry: Sendable, Codable, Identifiable {
         self.source = source
         self.category = category
         self.message = message
+    }
+
+    // Stored compactly: t (seconds since 2001), s, c, m. The id is only for SwiftUI lists and is
+    // not stored. Entries in the old format (id, date, source, category, message) still decode.
+    private enum Key: String, CodingKey { case t, s, c, m, date, source, category, message }
+
+    init(from decoder: Decoder) throws {
+        let k = try decoder.container(keyedBy: Key.self)
+        id = UUID()
+        if let t = try k.decodeIfPresent(Double.self, forKey: .t) {
+            date = Date(timeIntervalSinceReferenceDate: t)
+            source = try k.decode(Source.self, forKey: .s)
+            category = try k.decode(String.self, forKey: .c)
+            message = try k.decode(String.self, forKey: .m)
+        } else {
+            date = try k.decode(Date.self, forKey: .date)
+            source = try k.decode(Source.self, forKey: .source)
+            category = try k.decode(String.self, forKey: .category)
+            message = try k.decode(String.self, forKey: .message)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var k = encoder.container(keyedBy: Key.self)
+        try k.encode((date.timeIntervalSinceReferenceDate * 1000).rounded() / 1000, forKey: .t)
+        try k.encode(source, forKey: .s)
+        try k.encode(category, forKey: .c)
+        try k.encode(message, forKey: .m)
     }
 }
 
@@ -76,7 +106,7 @@ final class SharedLog: @unchecked Sendable {
             self.pending.append(entry)
             guard !self.flushScheduled else { return }
             self.flushScheduled = true
-            self.queue.asyncAfter(deadline: .now() + 0.3) { self.flushLocked() }
+            self.queue.asyncAfter(deadline: .now() + 1.0) { self.flushLocked() }
         }
     }
 

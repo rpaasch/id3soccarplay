@@ -20,8 +20,7 @@ final class IntentHandler: INExtension {
 
     override func handler(for intent: INIntent) -> Any? {
         _ = Self.boot
-        SharedLog.shared.log("handler(for: \(type(of: intent)))", category: "intent")
-
+        // The two intents Maps sends are logged by their handlers; only log anything else.
         if intent is INListCarsIntent {
             return CarListHandler()
         }

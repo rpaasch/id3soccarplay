@@ -41,12 +41,14 @@ final class PowerLevelHandler: NSObject, INGetCarPowerLevelStatusIntentHandling,
         }
         let s = current.state
         let adjusted = profile.adjusted(with: s.model)
-        SharedLog.shared.log(
-            "INGetCarPowerLevelStatus[handle] -> SoC \(String(format: "%.1f", s.stateOfCharge * 100))% "
-                + "(\(current.origin.rawValue), measured \(Int(Date().timeIntervalSince(s.measuredAt) / 60)) min ago, "
-                + "charging \(s.isCharging)\(s.socEstimated == true ? ", estimated" : "")\(s.obdLive == true ? ", obd" : "")) in \(Int(Date().timeIntervalSince(t0) * 1000)) ms; model: \(adjusted.note)",
-            category: "power"
-        )
+        let what = "SoC \(String(format: "%.1f", s.stateOfCharge * 100))% "
+            + "(\(current.origin.rawValue), measured \(Int(Date().timeIntervalSince(s.measuredAt) / 60)) min ago, "
+            + "charging \(s.isCharging)\(s.socEstimated == true ? ", estimated" : "")\(s.obdLive == true ? ", obd" : ""))"
+        // Maps often asks several times within seconds: log one line per answer that differs.
+        if LogMemo.shared.isNew(handle: what) {
+            SharedLog.shared.log("INGetCarPowerLevelStatus[handle] -> \(what) in \(Int(Date().timeIntervalSince(t0) * 1000)) ms"
+                                 + LogMemo.shared.modelSuffix(adjusted.note), category: "power")
+        }
         return MapsPowerResponse.make(state: s, profile: adjusted.profile)
     }
 
@@ -87,6 +89,30 @@ final class PowerLevelHandler: NSObject, INGetCarPowerLevelStatusIntentHandling,
         return differs(a?.consumptionKwhPer100, b?.consumptionKwhPer100)
             || differs(a?.chargePowerScale, b?.chargePowerScale)
             || differs(a?.capacityKwhNet, b?.capacityKwhNet)
+    }
+}
+
+/// Keeps the log short: the model description (~300 characters) is written only when it changed,
+/// and identical answers to Maps within 10 s are written once.
+private final class LogMemo: @unchecked Sendable {
+    static let shared = LogMemo()
+    private let lock = NSLock()
+    private var lastNote: (text: String, at: Date)?
+    private var lastHandle: (text: String, at: Date)?
+
+    /// Also repeated every 30 min, so the model stays in the log after older lines rotate out.
+    func modelSuffix(_ note: String) -> String {
+        lock.lock(); defer { lock.unlock() }
+        if let l = lastNote, l.text == note, Date().timeIntervalSince(l.at) < 30 * 60 { return "" }
+        lastNote = (note, Date())
+        return "; model: \(note)"
+    }
+
+    func isNew(handle text: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if let l = lastHandle, l.text == text, Date().timeIntervalSince(l.at) < 10 { return false }
+        lastHandle = (text, Date())
+        return true
     }
 }
 
@@ -147,7 +173,8 @@ private final class UpdateCoordinator: @unchecked Sendable {
                     lastPushed = s
                     lastPushAt = Date()
                     SharedLog.shared.log(
-                        "push -> SoC \(String(format: "%.1f", s.stateOfCharge * 100))% (\(Freshness.of(s).level), \(s.obdLive == true ? "obd" : current.origin.rawValue)\(s.socEstimated == true ? ", estimated" : "")\(s.rangeKm.map { ", range \(Int($0)) km" } ?? "")); model: \(adjusted.note)",
+                        "push -> SoC \(String(format: "%.1f", s.stateOfCharge * 100))% (\(Freshness.of(s).level), \(s.obdLive == true ? "obd" : current.origin.rawValue)\(s.socEstimated == true ? ", estimated" : "")\(s.rangeKm.map { ", range \(Int($0)) km" } ?? ""))"
+                            + LogMemo.shared.modelSuffix(adjusted.note),
                         category: "power"
                     )
                 }
