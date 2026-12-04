@@ -994,7 +994,12 @@ async function trackTrip(env, snap, prevEntry, tempC, log) {
   if (!trip) {
     if (snap.charging === true || !prevEntry || typeof prevEntry.odo !== "number" || now.odo - prevEntry.odo < 0.5) return;
     const lastEnd = await env.STATE.get("trip_last_end", "json");
-    const start = tripStartFrom(log, prevEntry, lastEnd ? lastEnd.t : 0);
+    // The car stood still between the previous measurement and this one (3 Dec: 05:24 -> 07:13).
+    // Walking back from there took in the SoC used by preconditioning while parked (44 -> 41 %)
+    // and started the trip at 05:01. Start just before this measurement instead (~40 km/h).
+    const start = now.t - prevEntry.t > TRIP_END_IDLE_MS
+      ? { t: Math.max(prevEntry.t, now.t - ((now.odo - prevEntry.odo) / 40) * 3600e3), soc: prevEntry.soc, odo: prevEntry.odo }
+      : tripStartFrom(log, prevEntry, lastEnd ? lastEnd.t : 0);
     trip = { start, last: start, lastMoveT: start.t, lastOdoT: start.t, lastDriving: start, binKm: Array(10).fill(0), unbinnedKm: 0,
       driveMs: 0, tempSum: 0, tempN: 0, parkedH: lastEnd ? r1((start.t - lastEnd.t) / 3600000) : null };
   }
@@ -1053,11 +1058,12 @@ async function finishTrip(env, trip, end, fresh = null) {
     // (29 Nov: 6.3 km dropped). Keep the trip so the next GPS post can finish it.
     else if (!fresh) await kvPut(env, "trip_dropped", JSON.stringify({ trip, end, at: Date.now() }));
   }
-  if (km < TRIP_MIN_KM || dSoc < 0) return null;
+  // No whole percent used: the odometer catching up after the trip (3 Dec), not a drive of its own.
+  if (km < TRIP_MIN_KM || dSoc < 0.005) return null;
   // Safety net for a lagging odometer on longer trips too: GPS for the same time clearly longer.
   {
     const g = gpsFor({ start: trip.start.t, end: end.t, km: 0 }, gpsSegs);
-    if (g && g.km > km * 1.3 + 2) { km = r1(g.km); odoTo = trip.start.odo + km; }
+    if (g && g.km > km * 1.2 + 2) { km = r1(g.km); odoTo = trip.start.odo + km; }
   }
   const binKm = trip.binKm.slice();
   const binned = binKm.reduce((a, b) => a + b, 0);
@@ -1224,8 +1230,12 @@ const ALT_GAIN_WH_PER_M = 7.5;  // id3.json vehicle_altitude_gain_consumption_wh
 const ALT_LOSS_WH_PER_M = 5.5;  // ... _loss_ (recovered)
 
 function gpsFor(trip, segs) {
-  const lo = trip.start - 10 * 60 * 1000, hi = trip.end + 10 * 60 * 1000;
-  const hit = (segs || []).filter((g) => g.end >= lo && g.start <= hi);
+  // A segment belongs to the trip when most of it lies within the trip (+-5 min). A looser
+  // window (+-10 min around the trip) gave a 4-min trip the 45 km drive that ended just before
+  // it (3 Dec: a phantom 46.9 km trip with 0 % used).
+  const lo = trip.start - 5 * 60 * 1000, hi = trip.end + 5 * 60 * 1000;
+  const inside = (g) => Math.max(0, Math.min(g.end, hi) - Math.max(g.start, lo)) >= 0.5 * Math.max(1, g.end - g.start);
+  const hit = (segs || []).filter(inside);
   if (!hit.length) return null;
   const g = { binSec: Array(10).fill(0), binKm: Array(10).fill(0), gainM: 0, lossM: 0 };
   for (const x of hit) {
@@ -1238,9 +1248,17 @@ function gpsFor(trip, segs) {
 
 // Re-predict a trip from the GPS speed profile + elevation (mutates `rec`). True when applied.
 function applyGps(rec, segs) {
-  if (rec.source === "gps") return false;
   const g = gpsFor(rec, segs);
   if (!g) return false;
+  // The phone's segment often arrives after the trip was closed on a lagging odometer
+  // (3 Dec: 34 km by odometer, 45 km driven): the GPS distance wins when clearly longer.
+  const lagging = g.km > rec.km * 1.2 + 2;
+  if (rec.source === "gps" && !lagging) return false;
+  if (lagging) {
+    rec.km = r1(g.km);
+    if (typeof rec.odoFrom === "number") rec.odoTo = r1(rec.odoFrom + rec.km);
+    rec.kwhPer100 = r1((rec.kwh / rec.km) * 100);
+  }
   const scale = rec.km / g.km; // the odometer is the distance truth; GPS gives the shape
   const binKm = g.binKm.map((k) => k * scale);
   const hours = g.binSec.reduce((a, b) => a + b, 0) / 3600;
