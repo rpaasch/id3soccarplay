@@ -54,11 +54,17 @@ struct InfoButton: View {
         .accessibilityLabel("Forklaring")
         .accessibilityHint(text)
         .popover(isPresented: $shown) {
+            // 300 pt + padding was wider than the space beside a button at the right edge, so the
+            // bubble squeezed the text against its border (5 Dec). Narrower, a size smaller, and
+            // the padding inside the bubble's own width.
             Text(text)
-                .font(.fig(.callout))
+                .font(.fig(.subheadline))
+                .lineSpacing(2)
+                .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(width: 300, alignment: .leading)
-                .padding(16)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .frame(width: 270, alignment: .leading)
                 .presentationCompactAdaptation(.popover)
         }
     }
