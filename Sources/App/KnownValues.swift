@@ -192,9 +192,10 @@ struct KnownValues: Codable {
         return (asked[k.key] ?? 0) >= 3 && !answered.contains(k.key)
     }
 
-    /// What the model uses (DriveObd), read in a slot of its own: heating power every minute,
-    /// the battery's energy and the temperatures every 3 minutes.
-    static let modelKeys = ["76:0364", "710:2AB8", "76:0364", "746:2613", "76:0364", "746:2609"]
+    /// What the model uses (DriveObd), read in a slot of its own (every 30 s): the odometer first
+    /// (the trip's distance, VW's own lags up to 20 min) and then every 2 min, heating power every
+    /// 1-2 min, the battery's energy and the temperatures every 4 min.
+    static let modelKeys = ["76:0364", "76:295A", "710:2AB8", "76:0364", "746:2613", "76:295A", "76:0364", "746:2609"]
     private var modelTurn = 0
 
     /// The next read and whether to address a short id as 29-bit (evDash) instead of 11-bit.

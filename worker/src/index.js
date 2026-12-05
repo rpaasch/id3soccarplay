@@ -1326,6 +1326,24 @@ function applyObd(rec, drives) {
   const d = obdFor(rec, drives);
   if (!d) return false;
   const hours = rec.hours > 0 ? rec.hours : (rec.end - rec.start) / 3600000;
+  // The car's own odometer read by the dongle during the drive (first read <= 30 s after the
+  // start, then every 2 min). VW's odometer reaches the Worker up to 20 min late (3 Dec: 34 km
+  // for a 45 km trip), so this is the distance when the drive and the trip are the same.
+  const both = Math.min(rec.end, d.end) - Math.max(rec.start, d.start);
+  if (typeof d.odoFrom === "number" && typeof d.odoTo === "number" && d.odoTo > d.odoFrom
+      && both >= 0.8 * (rec.end - rec.start) && both >= 0.8 * (d.end - d.start)) {
+    const dk = d.odoTo - d.odoFrom;
+    // The dongle misses the last minute or two (<= ~2 km): only replace a clearly wrong distance.
+    if (dk >= TRIP_MIN_KM && (rec.km < dk - 1 || (rec.km > dk + 3 && rec.source !== "gps"))) {
+      const f = dk / rec.km;
+      if (Array.isArray(rec.binKm)) rec.binKm = rec.binKm.map((k) => r1(k * f));
+      if (rec.predictedKwh > 0) rec.predictedKwh = r1(rec.predictedKwh * f); // redone below when heating was measured
+      rec.km = dk;
+      if (typeof rec.odoFrom !== "number") rec.odoFrom = d.odoFrom;
+      rec.odoTo = r1(rec.odoFrom + dk);
+      rec.kmSource = "obd";
+    }
+  }
   rec.obd = {
     auxKwh: d.auxKwh, auxH: d.auxH, warmKwh: d.warmKwh, warmH: d.warmH,
     energyKwh: d.energyKwh, energyH: d.energyH, outsideC: d.outsideC, cabinC: d.cabinC,
@@ -1396,6 +1414,7 @@ async function obdEndpoint(request, env) {
       warmKwh: num(x.warmKwh, -5, 20) ?? 0, warmH: num(x.warmH, 0, 1) ?? 0,
       energyKwh: num(x.energyKwh, 0, 100), energyH: num(x.energyH, 0, 24) ?? 0,
       outsideC: num(x.outsideC, -40, 50), cabinC: num(x.cabinC, -40, 60),
+      odoFrom: num(x.odoFrom, 0, 2e6), odoTo: num(x.odoTo, 0, 2e6),
     };
     if (d.start == null || d.end == null || !(d.end > d.start) || drives.some((y) => y.start === d.start)) continue;
     drives.push(d); added++;

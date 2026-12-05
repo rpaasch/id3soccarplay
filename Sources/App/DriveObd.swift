@@ -21,6 +21,8 @@ struct DriveObd: Codable {
     var energyFirst: Double?, energyFirstAt: Date?
     var energyLast: Double?, energyLastAt: Date?
     var outsideSum = 0.0, outsideN = 0, cabinSum = 0.0, cabinN = 0
+    /// The car's odometer (76:295A, whole km) at the first and last read of the drive.
+    var odoFirst: Double?, odoLast: Double?
 
     static let warmSec = 15.0 * 60
     /// Two reads further apart than this are not joined (standing still, dropped link).
@@ -47,6 +49,12 @@ struct DriveObd: Codable {
         energyLast = kwh; energyLastAt = at; end = max(end, at)
     }
 
+    mutating func odometer(_ km: Double) {
+        guard km > 0, km < 2_000_000, km >= (odoLast ?? 0) else { return }
+        if odoFirst == nil { odoFirst = km }
+        odoLast = km
+    }
+
     mutating func outside(_ c: Double) { guard c > -40, c < 50 else { return }; outsideSum += c; outsideN += 1 }
     mutating func cabin(_ c: Double) { guard c > -40, c < 60 else { return }; cabinSum += c; cabinN += 1 }
 
@@ -62,6 +70,7 @@ struct DriveObd: Codable {
         }
         if outsideN > 0 { p["outsideC"] = outsideSum / Double(outsideN) }
         if cabinN > 0 { p["cabinC"] = cabinSum / Double(cabinN) }
+        if let a = odoFirst, let b = odoLast, b > a { p["odoFrom"] = a; p["odoTo"] = b }
         return p
     }
 
@@ -69,6 +78,7 @@ struct DriveObd: Codable {
         var s = String(format: "OBD drive: heating %.2f kWh over %.0f min", auxKwh, auxSec / 60)
         if auxSec > 0 { s += String(format: " (%.1f kW)", auxKwh / auxSec * 3600) }
         if let e = payload["energyKwh"] as? Double { s += String(format: ", battery %.2f kWh used", e) }
+        if let a = odoFirst, let b = odoLast { s += String(format: ", odometer %.0f → %.0f km", a, b) }
         return s
     }
 

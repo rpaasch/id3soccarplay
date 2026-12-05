@@ -332,8 +332,6 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     private func huntReportLocked(force: Bool = false) {
         guard force || Date().timeIntervalSince(lastHuntReport) >= 30 * 60 else { return }
         lastHuntReport = Date()
-        hunt.save()
-        hunt.report().forEach { log($0) }
         known.save()
         known.report().forEach { log($0) }
     }
@@ -698,9 +696,10 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
                     return                               // heating power / battery energy for the model
                 } else if (slot == 3 || slot == 6 || slot == 9), self.knownLocked() {
                     return                               // the other mapped values, 3 per 30 s
-                } else if let h = self.hunt.nextDID() {
-                    did = h; isHunt = true
                 } else {
+                    // The current hunt (256 identifiers, 22-27 Nov) found what it could and has
+                    // stopped (5 Dec); a free slot reads 1E3D (power chart), as when the hunt
+                    // had nothing to ask.
                     did = "1E3D"; isHunt = false
                 }
                 self.send("22" + did) { reply in
@@ -817,6 +816,7 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         case "710:2AB8": drive?.energy(kwh: v, at: now)
         case "746:2609": drive?.outside(v)
         case "746:2613": drive?.cabin(v)
+        case "76:295A": drive?.odometer(v)
         default: return
         }
         DriveObd.saveCurrent(drive)
