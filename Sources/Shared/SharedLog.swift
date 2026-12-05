@@ -100,6 +100,8 @@ final class SharedLog: @unchecked Sendable {
 
     /// Appends a line (written within ~0.3 s) and mirrors it to the unified log.
     func log(_ message: String, category: String = "general") {
+        // Every line starts with a capital letter, whatever the call site wrote.
+        let message = message.prefix(1).uppercased() + message.dropFirst()
         let entry = LogEntry(source: source, category: category, message: message)
         NSLog("[ID3Maps/%@/%@] %@", source.rawValue, category, message)
         queue.async {

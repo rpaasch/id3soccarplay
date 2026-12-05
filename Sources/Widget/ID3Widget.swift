@@ -50,9 +50,11 @@ struct BatteryProvider: AppIntentTimelineProvider {
             state = fresh
             online = true
             SharedStore.setCodable(fresh, for: .lastState)
-            SharedLog.shared.log("widget refresh ok in \(Int(Date().timeIntervalSince(t0) * 1000)) ms", category: "widget")
+            // A normal refresh is not logged (539 of 3,224 lines on 5 Dec); only a slow one.
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            if ms >= 5000 { SharedLog.shared.log("Widget refresh slow: \(ms) ms", category: "widget") }
         } catch {
-            SharedLog.shared.log("widget refresh failed after \(Int(Date().timeIntervalSince(t0) * 1000)) ms: \((error as? URLError)?.code.rawValue ?? 0)", category: "widget")
+            SharedLog.shared.log("Widget refresh failed after \(Int(Date().timeIntervalSince(t0) * 1000)) ms: \((error as? URLError)?.code.rawValue ?? 0)", category: "widget")
         }
         // While driving, the OBD dongle's live value (seconds old) beats VW's (2-15 min old).
         var obd = false
