@@ -9,16 +9,22 @@
 import Intents
 
 final class CarListHandler: NSObject, INListCarsIntentHandling {
+    nonisolated(unsafe) private static var logged = false
+
     func handle(intent: INListCarsIntent, completion: @escaping (INListCarsIntentResponse) -> Void) {
         do {
             let profile = try VehicleProfile.load()
             let car = MapsCar.make(profile: profile)
             let response = INListCarsIntentResponse(code: .success, userActivity: nil)
             response.cars = [car]
-            SharedLog.shared.log(
-                "INListCarsIntent -> 1 car (make=\(profile.vehicle.mapsMake) model=\(profile.vehicle.mapsModel))",
-                category: "listCars"
-            )
+            // Maps asks every time it starts navigating; once per extension process is enough.
+            if !Self.logged {
+                Self.logged = true
+                SharedLog.shared.log(
+                    "INListCarsIntent -> 1 car (make=\(profile.vehicle.mapsMake) model=\(profile.vehicle.mapsModel))",
+                    category: "listCars"
+                )
+            }
             completion(response)
         } catch {
             SharedLog.shared.log("INListCarsIntent failed: \(error)", category: "listCars")

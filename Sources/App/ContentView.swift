@@ -63,7 +63,11 @@ struct ContentView: View {
 
     private func noteWindow(_ size: CGSize) {
         guard abs(size.width - windowWidth) >= 1 else { return }
+        let layoutChanged = windowWidth == 0 || (size.width >= 700) != (windowWidth >= 700)
         windowWidth = size.width
+        // Logged only when the layout can change (first time, or across the wide-screen width),
+        // not at every rotation or app switch (21 lines on 5 Dec).
+        guard layoutChanged else { return }
         let cls = sizeClass == .regular ? "regular" : sizeClass == .compact ? "compact" : "?"
         let screen = UIScreen.main.bounds.size
         SharedLog.shared.log(String(format: "window %.0f x %.0f pt (screen %.0f x %.0f, scale %.1f), width class %@ -> %@",

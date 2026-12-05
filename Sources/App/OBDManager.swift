@@ -279,6 +279,7 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     private var drive: DriveObd? = DriveObd.loadCurrent()
     private static let bmsHeader = ["ATSH17FC007B", "ATFCSH17FC007B", "ATCRA17FE007B"]
     private var lastHuntReport = Date()
+    private var lastKnownText: [String: String] = [:]
     /// Recent valid GPS speeds (m/s) for the acceleration of hunt samples.
     private var speedHist: [(t: Date, v: Double)] = []
     /// Road-load energy (Wh) integrated from GPS speed since the app started (for the hunt).
@@ -333,7 +334,20 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         guard force || Date().timeIntervalSince(lastHuntReport) >= 30 * 60 else { return }
         lastHuntReport = Date()
         known.save()
-        known.report().forEach { log($0) }
+        // Mid-drive only the values whose reading changed since the last report; the full list
+        // at the end of a drive. The full list every 30 min was most of the log (5 Dec).
+        let lines = known.report()
+        var changed: [String] = []
+        for line in lines.dropFirst() {
+            let key = line.split(separator: " ").dropFirst(2).first.map(String.init) ?? line   // e.g. "76:0364"
+            let text = line.components(separatedBy: " [").first ?? line   // without the raw hex
+            if force || lastKnownText[key] != text { changed.append(line) }
+            lastKnownText[key] = text
+        }
+        if force || !changed.isEmpty {
+            log((lines.first ?? "OBD known values") + (force ? "" : " – \(changed.count) changed"))
+            changed.forEach { log($0) }
+        }
     }
 
     private var movingNow: Bool {

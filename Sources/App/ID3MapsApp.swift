@@ -28,8 +28,8 @@ struct ID3MapsApp: App {
                 .font(.fig(.body))
         }
         .onChange(of: scenePhase) { _, phase in
-            let name = switch phase { case .active: "active"; case .inactive: "inactive"; case .background: "background"; @unknown default: "?" }
-            SharedLog.shared.log("app \(name)", category: "app")
+            // Only the opening is worth a line; inactive/background said nothing new (5 Dec).
+            if phase == .active { SharedLog.shared.log("App opened", category: "app") }
             if phase == .background { SharedLog.shared.flush() }
         }
     }

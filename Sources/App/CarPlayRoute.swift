@@ -43,7 +43,9 @@ final class CarPlayRoute: @unchecked Sendable {
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil
         ) { [weak self] note in
             let raw = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) ?? 0
-            self?.logState(reason: "route change (reason \(raw))", force: true)
+            // Logged only when CarPlay actually connects or disconnects; audio route changes
+            // within a drive (navigation prompts, calls) were 24 lines a day.
+            self?.logState(reason: "route change (reason \(raw))")
         }
         lock.lock(); observer = obs; lock.unlock()
         logState(reason: "app start", force: true)
