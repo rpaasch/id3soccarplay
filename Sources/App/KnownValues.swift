@@ -244,6 +244,7 @@ struct KnownValues: Codable {
         case "710:2AB8": return Self.num(b, bix: 16, len: 16, mul: 25, div: 1000)
         case "746:2609": return Self.num(b, len: 8, div: 2, add: -50)
         case "746:2613": return Self.num(b, len: 16, div: 5, add: -40)
+        case "76:295A": return Self.num(b, len: 24)   // odometer, km (missing until 5 Dec: never stored)
         default: return nil
         }
     }
@@ -271,7 +272,8 @@ struct KnownValues: Codable {
         let found = Self.list.filter { hex[$0.key] != nil }.count
         var lines = ["OBD known values: \(found)/\(Self.list.count) answered"]
         let dict = Dictionary(uniqueKeysWithValues: Self.list.map { ($0.key, $0) })
-        for (key, h) in hex.sorted(by: { $0.key < $1.key }) {
+        // Only values still in the list (removed ones linger in the stored answers).
+        for (key, h) in hex.sorted(by: { $0.key < $1.key }) where dict[key] != nil {
             let text = dict[key].flatMap { k in shown.first { $0.0 == k.label }?.1 } ?? ""
             lines.append("OBD known \(key) \(dict[key]?.label ?? ""): \(text) [\(h)]")
         }

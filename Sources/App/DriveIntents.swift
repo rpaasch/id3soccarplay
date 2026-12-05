@@ -21,12 +21,18 @@ struct StartDriveIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        DriveIntentState.lastStart = Date()
         SharedLog.shared.log("Drive start (Shortcuts/CarPlay)", category: "drive")
         GPSRecorder.shared.beginDriveNow()
         OBDManager.shared.beginDrive()
         await DriveEvents.send("start")
         return .result()
     }
+}
+
+@MainActor
+enum DriveIntentState {
+    static var lastStart: Date?
 }
 
 struct EndDriveIntent: AppIntent {
@@ -36,6 +42,13 @@ struct EndDriveIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        // 5 Dec 09:14: both automations fired in the same second when CarPlay connected; the end
+        // stopped the dongle for the whole drive. An end right after a start while CarPlay is
+        // still connected is that glitch, not the end of a drive.
+        if let s = DriveIntentState.lastStart, Date().timeIntervalSince(s) < 15, CarPlayRoute.shared.connectedNow {
+            SharedLog.shared.log("Drive end ignored: came with the start while CarPlay is connected", category: "drive")
+            return .result()
+        }
         SharedLog.shared.log("Drive end (Shortcuts/CarPlay)", category: "drive")
         OBDManager.shared.endDrive() // first: stop talking to the car before it can be locked
         await DriveEvents.send("end")

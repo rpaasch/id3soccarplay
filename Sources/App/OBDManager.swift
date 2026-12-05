@@ -337,6 +337,8 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         // Mid-drive only the values whose reading changed since the last report; the full list
         // at the end of a drive. The full list every 30 min was most of the log (5 Dec).
         let lines = known.report()
+        // After an app start, take the current values as the baseline without logging them all.
+        let seeding = lastKnownText.isEmpty && !force
         var changed: [String] = []
         for line in lines.dropFirst() {
             let key = line.split(separator: " ").dropFirst(2).first.map(String.init) ?? line   // e.g. "76:0364"
@@ -344,7 +346,7 @@ final class OBDManager: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
             if force || lastKnownText[key] != text { changed.append(line) }
             lastKnownText[key] = text
         }
-        if force || !changed.isEmpty {
+        if !seeding && (force || !changed.isEmpty) {
             log((lines.first ?? "OBD known values") + (force ? "" : " – \(changed.count) changed"))
             changed.forEach { log($0) }
         }
