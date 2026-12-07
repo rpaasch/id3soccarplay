@@ -190,8 +190,14 @@ final class DriveLog {
 
     func update(_ e: DriveLogEntry) {
         guard let i = entries.firstIndex(where: { $0.id == e.id }) else { return }
+        let wasOther = entries[i].otherCar == true
         entries[i] = e
         save()
+        // Marked back as the ID.3 (7 Dec: a drive misjudged as another car): send its GPS profile
+        // to the Worker after all, as it would have been at the end of the drive.
+        if wasOther, e.otherCar != true, let sec = e.binSec, let km = e.binKm {
+            GPSRecorder.shared.enqueue(GPSSegment(start: e.start, end: e.end, binSec: sec, binKm: km, gainM: e.climbM ?? 0, lossM: 0))
+        }
     }
 
     func delete(_ id: UUID) {

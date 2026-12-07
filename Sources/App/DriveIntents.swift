@@ -42,11 +42,13 @@ struct EndDriveIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        // 5 Dec 09:14: both automations fired in the same second when CarPlay connected; the end
-        // stopped the dongle for the whole drive. An end right after a start while CarPlay is
-        // still connected is that glitch, not the end of a drive.
-        if let s = DriveIntentState.lastStart, Date().timeIntervalSince(s) < 15, CarPlayRoute.shared.connectedNow {
-            SharedLog.shared.log("Drive end ignored: came with the start while CarPlay is connected", category: "drive")
+        // 5 and 7 Dec: both automations fired in the same second when CarPlay connected; the end
+        // stopped the dongle for the whole drive. An end within 15 s of a start is that glitch.
+        // (Checking that CarPlay is connected failed on 7 Dec: the app had just been launched by
+        // the automations and did not know the route yet.) A drive this short needs no end: the
+        // dongle reads only while the car is on and moving, and the drive flag expires.
+        if let s = DriveIntentState.lastStart, Date().timeIntervalSince(s) < 15 {
+            SharedLog.shared.log("Drive end ignored: came within 15 s of the start", category: "drive")
             return .result()
         }
         SharedLog.shared.log("Drive end (Shortcuts/CarPlay)", category: "drive")

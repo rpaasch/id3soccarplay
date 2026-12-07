@@ -304,6 +304,16 @@ final class GPSRecorder: NSObject, CLLocationManagerDelegate {
 
     // MARK: Upload (aggregates only)
 
+    /// Queues a segment recorded earlier (a drive marked back as the ID.3) and sends it.
+    func enqueue(_ s: GPSSegment) {
+        var queue = Self.loadQueue()
+        guard !queue.contains(where: { $0.start == s.start }) else { return }
+        queue.append(s)
+        Self.saveQueue(Array(queue.suffix(50)))
+        SharedLog.shared.log(String(format: "GPS: segment %.1f km marked as the ID.3 – sent to the Worker", s.km), category: "gps")
+        Task { await flushQueue() }
+    }
+
     private static func loadQueue() -> [GPSSegment] {
         guard let d = UserDefaults.standard.data(forKey: queueKey) else { return [] }
         return (try? JSONDecoder().decode([GPSSegment].self, from: d)) ?? []
