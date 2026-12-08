@@ -14,6 +14,7 @@
 
 import CryptoKit
 import Foundation
+import UIKit
 
 enum LogUploader {
     private static let lastKey = "logUploadAt"
@@ -23,6 +24,16 @@ enum LogUploader {
     static var lastSent: Date? {
         let t = UserDefaults.standard.double(forKey: lastKey)
         return t > 0 ? Date(timeIntervalSince1970: t) : nil
+    }
+
+    /// At the end of a drive: sent at once, with time asked from iOS to finish. Waiting 3 min
+    /// first failed after most drives (4-8 Dec, timeout): iOS had suspended the app by then.
+    @MainActor
+    static func uploadAfterDrive() async {
+        let box = BackgroundTaskBox()
+        box.id = UIApplication.shared.beginBackgroundTask(withName: "log upload") { MainActor.assumeIsolated { box.end() } }
+        await upload(force: true)
+        box.end()
     }
 
     /// `force`: after a drive (ignores the 30-min throttle).
@@ -60,5 +71,16 @@ enum LogUploader {
     private static func key(_ token: String) -> SymmetricKey {
         HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: Data(token.utf8)),
                                salt: Data("id3maps-log-v1".utf8), info: Data("log".utf8), outputByteCount: 32)
+    }
+}
+
+/// Holds a background task id so the expiration handler and the normal path end it once.
+@MainActor
+private final class BackgroundTaskBox {
+    var id = UIBackgroundTaskIdentifier.invalid
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }

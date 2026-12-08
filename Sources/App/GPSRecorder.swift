@@ -284,10 +284,7 @@ final class GPSRecorder: NSObject, CLLocationManagerDelegate {
         segFrom = nil
         if otherCar {
             SharedLog.shared.log(String(format: "GPS: segment %.1f km in another car (no dongle contact) – logged, not sent to the Worker", s.km), category: "gps")
-            Task {
-                try? await Task.sleep(for: .seconds(180))
-                await LogUploader.upload(force: true)
-            }
+            Task { await LogUploader.uploadAfterDrive() }
             return
         }
         SharedLog.shared.log(String(format: "GPS: segment %.1f km, +%.0f/-%.0f m", s.km, s.gainM, s.lossM), category: "gps")
@@ -296,9 +293,9 @@ final class GPSRecorder: NSObject, CLLocationManagerDelegate {
         Self.saveQueue(Array(queue.suffix(50)))
         Task {
             await flushQueue()
-            // Give the trip close and the last Maps lines a few minutes, then send the log.
-            try? await Task.sleep(for: .seconds(180))
-            await LogUploader.upload(force: true)
+            // Right away, while the app still runs (see LogUploader.uploadAfterDrive). Lines that
+            // come later (the trip being closed) go with the next upload.
+            await LogUploader.uploadAfterDrive()
         }
     }
 
