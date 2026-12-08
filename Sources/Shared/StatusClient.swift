@@ -178,9 +178,22 @@ enum StateProvider {
             // reached the Worker within the last 15 min. Older numbers are not sent to Maps at all
             // (better "no data" than a confidently wrong SoC).
             if let cached: VehicleState = SharedStore.codable(.lastState) {
-                let v = forMaps(cached)
+                var v = forMaps(cached)
                 let age = Date().timeIntervalSince(cached.contactAt ?? cached.measuredAt)
                 if v.obdLive == true || age < 15 * 60 { return (v, .cache) }
+                // No coverage where the car is parked (8 Dec): at the start of a drive Maps got
+                // nothing until the dongle read the battery once moving. The car has stood since,
+                // so the last value still holds (at most a few pp high after preconditioning).
+                // The dongle's reading at parking is the most exact, when newer than VW's.
+                if !cached.isCharging, age < 24 * 3600 {
+                    if let r: OBDReading = SharedStore.codable(.obdReading), r.validated, r.at > cached.measuredAt,
+                       Date().timeIntervalSince(r.at) < 24 * 3600 {
+                        v.stateOfCharge = r.soc
+                        v.measuredAt = r.at
+                    }
+                    SharedLog.shared.log(String(format: "Offline: last parked value %.1f %% (%.0f min old) sent", v.stateOfCharge * 100, Date().timeIntervalSince(v.measuredAt) / 60), category: "status")
+                    return (v, .cache)
+                }
                 SharedLog.shared.log("cached state is \(Int(age / 60)) min old – not sent to Maps", category: "status")
             }
             return nil
