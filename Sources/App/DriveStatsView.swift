@@ -566,43 +566,38 @@ private struct FactTile: View {
     let fact: DriveStatsView.Fact
     let showRoute: (UUID) -> Void
     @State private var flipped = false
-    /// Turn angle: 0 = flat; the tile turns to 90° (edge on), swaps sides and turns back.
-    @State private var angle = 0.0
+    @State private var frontH: CGFloat = 92
+    @State private var backH: CGFloat = 92
 
     var body: some View {
-        // Only the side that shows is laid out, so the tile grows to fit the story when turned
-        // over and shrinks again on the way back (the size change animates with the turn).
-        Group {
-            if flipped { back } else { front }
+        // One continuous turn: both sides are always there, and which one shows is decided by
+        // the animated angle itself (front up to 90°, back after), so nothing is swapped and
+        // nothing blinks. The height follows the same spring from one side's height to the
+        // other's. (Builds 309-313 swapped the content mid-turn: it blinked.)
+        let angle = flipped ? 180.0 : 0.0
+        ZStack(alignment: .topLeading) {
+            front
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { frontH = $0 }
+                .modifier(FlipFace(angle: angle, isBack: false))
+            back
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { backH = $0 }
+                .rotation3DEffect(.degrees(180), axis: (x: 0, y: 1, z: 0))
+                .modifier(FlipFace(angle: angle, isBack: true))
         }
-        .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(height: max(92, flipped ? backH : frontH), alignment: .top)
         .padding(10)
         .background(flipped ? Color.teal.opacity(0.14) : Color(.tertiarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), perspective: 0.6)
+        .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), perspective: 0.5)
         .contentShape(Rectangle())
-        .onTapGesture { turn() }
+        .onTapGesture { withAnimation(.spring(duration: 0.6, bounce: 0.2)) { flipped.toggle() } }
         .sensoryFeedback(.selection, trigger: flipped)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityHint(flipped ? "Vend tilbage" : "Vis historien bag tallet")
-    }
-
-    /// Turns over in one direction: to edge-on (90°), swap sides while invisible, then on from
-    /// the other edge (-90° → 0°) while the height springs to fit. (Build 309-311 turned back
-    /// the way it came, which looked like a door swinging out and back.)
-    private func turn() {
-        withAnimation(.easeIn(duration: 0.17)) { angle = 90 } completion: {
-            var still = Transaction()
-            still.disablesAnimations = true
-            withTransaction(still) { angle = -90 }
-            DispatchQueue.main.async {
-                withAnimation(.spring(duration: 0.45, bounce: 0.3)) {
-                    flipped.toggle()
-                    angle = 0
-                }
-            }
-        }
     }
 
     private var front: some View {
@@ -630,5 +625,21 @@ private struct FactTile: View {
                 .buttonStyle(.bordered).tint(.teal).controlSize(.small)
             }
         }
+    }
+}
+
+/// Shows a side of a turning tile only while it faces the viewer: the front up to 90°, the back
+/// after. Animatable, so it switches at exactly the edge-on moment of the animated turn.
+private struct FlipFace: ViewModifier, Animatable {
+    var angle: Double
+    let isBack: Bool
+
+    nonisolated var animatableData: Double {
+        get { angle }
+        set { angle = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.opacity((angle > 90) == isBack ? 1 : 0)
     }
 }
