@@ -330,6 +330,10 @@ struct DriveStatsView: View {
         var id: String { symbol + caption }
     }
 
+    /// A comparable petrol car (Golf class) in Danish winter driving; 5.5 was the brochure figure
+    /// and looked absurdly low next to real driving (12 Dec).
+    static let petrolPer100 = 6.5
+
     private func facts(_ es: [DriveLogEntry]) -> [Fact] {
         var out: [Fact] = []
         let km = es.map(\.km).reduce(0, +)
@@ -429,19 +433,19 @@ struct DriveStatsView: View {
         let ts = trips.filter { t in interval.map { $0.contains(t.startDate) } ?? true }
         let kwh = ts.map(\.kwh).reduce(0, +), tkm = ts.map(\.km).reduce(0, +)
         if kwh >= 5 {
-            let liters = tkm * 5.5 / 100
+            let liters = tkm * Self.petrolPer100 / 100
             let saved = liters * 13.5 - kwh * 2.5
             if saved > 0 {
                 out.append(Fact(symbol: "banknote.fill", value: "\(DK.num(saved, 0)) kr.", caption: "sparet mod en benzinbil",
-                                detail: "\(DK.num(kwh, 0)) kWh à 2,50 kr. = \(DK.num(kwh * 2.5, 0)) kr. mod \(DK.num(liters, 0)) l benzin à 13,50 kr. = \(DK.num(liters * 13.5, 0)) kr. (5,5 l/100 km)."))
+                                detail: "\(DK.num(kwh, 0)) kWh à 2,50 kr. = \(DK.num(kwh * 2.5, 0)) kr. mod \(DK.num(liters, 0)) l benzin à 13,50 kr. = \(DK.num(liters * 13.5, 0)) kr. – \(DK.num(tkm, 0)) km à 6,5 l pr. 100 km."))
             }
             out.append(Fact(symbol: "iphone.gen3", value: DK.num(kwh * 1000 / 15, 0), caption: "iPhone-opladninger af strøm",
                             detail: "\(DK.num(kwh, 0)) kWh i alt. En iPhone-opladning er ca. 15 Wh. Et dansk hus bruger ca. 11 kWh om dagen – det er \(DK.num(kwh / 11, 0)) dage."))
         }
         if km >= 20 {
-            let liters = km * 5.5 / 100
+            let liters = km * Self.petrolPer100 / 100
             out.append(Fact(symbol: "leaf.fill", value: "\(DK.num(liters * 2.3, 0)) kg", caption: "CO₂ en benzinbil ville udlede",
-                            detail: "Regnet som \(DK.num(liters, 0)) l benzin (5,5 l pr. 100 km) à 2,3 kg CO₂ pr. liter. Strømmens egen udledning er ikke trukket fra: den afhænger af, hvornår og hvor den er produceret."))
+                            detail: "\(DK.num(km, 0)) km i en tilsvarende benzinbil: \(DK.num(liters, 0)) l benzin (6,5 l pr. 100 km om vinteren) à 2,3 kg CO₂ pr. liter. Strømmens egen udledning er ikke trukket fra: den afhænger af, hvornår og hvor den er produceret."))
         }
         let work = es.filter(\.business).map(\.km).reduce(0, +)
         if work > 0, km > 0 {
