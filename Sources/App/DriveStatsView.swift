@@ -437,15 +437,15 @@ struct DriveStatsView: View {
             let saved = liters * 13.5 - kwh * 2.5
             if saved > 0 {
                 out.append(Fact(symbol: "banknote.fill", value: "\(DK.num(saved, 0)) kr.", caption: "sparet mod en benzinbil",
-                                detail: "\(DK.num(kwh, 0)) kWh à 2,50 kr. = \(DK.num(kwh * 2.5, 0)) kr. mod \(DK.num(liters, 0)) l benzin à 13,50 kr. = \(DK.num(liters * 13.5, 0)) kr. – \(DK.num(tkm, 0)) km à 6,5 l pr. 100 km."))
+                                detail: "Strøm \(DK.num(kwh * 2.5, 0)) kr. (\(DK.num(kwh, 0)) kWh à 2,50) mod benzin \(DK.num(liters * 13.5, 0)) kr. (\(DK.num(liters, 0)) l à 13,50) på \(DK.num(tkm, 0)) km."))
             }
             out.append(Fact(symbol: "iphone.gen3", value: DK.num(kwh * 1000 / 15, 0), caption: "iPhone-opladninger af strøm",
-                            detail: "\(DK.num(kwh, 0)) kWh i alt. En iPhone-opladning er ca. 15 Wh. Et dansk hus bruger ca. 11 kWh om dagen – det er \(DK.num(kwh / 11, 0)) dage."))
+                            detail: "\(DK.num(kwh, 0)) kWh à 15 Wh pr. opladning. Eller strøm til et dansk hus i \(DK.num(kwh / 11, 0)) dage."))
         }
         if km >= 20 {
             let liters = km * Self.petrolPer100 / 100
             out.append(Fact(symbol: "leaf.fill", value: "\(DK.num(liters * 2.3, 0)) kg", caption: "CO₂ en benzinbil ville udlede",
-                            detail: "\(DK.num(km, 0)) km i en tilsvarende benzinbil: \(DK.num(liters, 0)) l benzin (6,5 l pr. 100 km om vinteren) à 2,3 kg CO₂ pr. liter. Strømmens egen udledning er ikke trukket fra: den afhænger af, hvornår og hvor den er produceret."))
+                            detail: "\(DK.num(km, 0)) km i en benzinbil: \(DK.num(liters, 0)) l (6,5 l/100 km) à 2,3 kg CO₂. Strømmens egen CO₂ er ikke trukket fra."))
         }
         let work = es.filter(\.business).map(\.km).reduce(0, +)
         if work > 0, km > 0 {
@@ -552,12 +552,15 @@ private struct FactTile: View {
     @State private var flipped = false
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            front.opacity(flipped ? 0 : 1)
-            back.opacity(flipped ? 1 : 0)
-                .rotation3DEffect(.degrees(180), axis: (x: 0, y: 1, z: 0))
-        }
-        .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+        // The front sets the size; the back fits inside it (shrinking its text if needed). With
+        // both in a ZStack the hidden back made the tile as tall as its longest story (12 Dec).
+        front
+            .opacity(flipped ? 0 : 1)
+            .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+            .overlay(alignment: .topLeading) {
+                back.opacity(flipped ? 1 : 0)
+                    .rotation3DEffect(.degrees(180), axis: (x: 0, y: 1, z: 0))
+            }
         .padding(10)
         .background(flipped ? Color.teal.opacity(0.14) : Color(.tertiarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -587,7 +590,7 @@ private struct FactTile: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(fact.detail.isEmpty ? fact.caption : fact.detail)
                 .font(.fig(.caption))
-                .fixedSize(horizontal: false, vertical: true)
+                .minimumScaleFactor(0.6)
             if let id = fact.entryID {
                 Button { showRoute(id) } label: {
                     Label("Vis ruten", systemImage: "map").font(.fig(.caption, .semibold))
