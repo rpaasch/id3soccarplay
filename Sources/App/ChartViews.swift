@@ -80,18 +80,56 @@ private func hitColor(_ t: Trip) -> Color {
 private let gridLine = StrokeStyle(lineWidth: 0.5)
 
 /// The trips as compact text lines for the AI analysis (no positions, only per-trip aggregates).
+/// What the on-device model gets: findings already worked out here, in plain Danish, instead of
+/// raw trip rows. With raw rows the small model picked single noisy trips, used jargon and drew
+/// contradictory conclusions (12 Dec: "higher speed with lower consumption"). It now only words
+/// these findings. Only trips that count (>= 20 km, plausible) are used.
 func tripsDigest(_ trips: [Trip]) -> String {
-    let lines = trips.suffix(40).map { t -> String in
-        var parts = [t.startDate.formatted(.dateTime.day().month(.abbreviated).hour().minute().locale(DK.locale)),
-                     "\(DK.num(t.km, 0)) km",
-                     "brugte \(DK.num(t.kwhPer100, 1))",
-                     "Maps \(DK.num(t.mapsValue, 1)) kWh/100 km",
-                     "afvigelse \(Int(deviation(t).rounded())) %"]
-        if let c = t.tempC { parts.append("\(DK.num(c, 0)) °C") }
-        if let v = t.avgKmh { parts.append("\(DK.num(v, 0)) km/t") }
-        return parts.joined(separator: "; ")
+    let ts = trips.filter(\.isCounted).sorted { $0.start < $1.start }
+    guard ts.count >= 3 else { return "Kun \(ts.count) ture over 20 km endnu – for få til at sige noget sikkert." }
+    func per100(_ xs: [Trip]) -> Double {
+        let km = xs.map(\.km).reduce(0, +)
+        return km > 0 ? xs.map { $0.kwhPer100 * $0.km }.reduce(0, +) / km : 0
     }
-    return lines.joined(separator: "\n")
+    func pct(_ x: Double) -> String { DK.num(abs(x), 0) + " %" }
+    var out: [String] = []
+    let km = ts.map(\.km).reduce(0, +)
+    out.append("Grundlag: \(ts.count) ture over 20 km, \(DK.num(km, 0)) km i alt. Bilen brugte i snit \(DK.num(per100(ts), 1)) kWh pr. 100 km.")
+
+    // How close Maps was: typical miss, and what that means on arrival for a 50 km trip.
+    let devs = ts.map { ($0.vsMaps - 1) * 100 }.sorted()
+    let typical = devs.map(abs).sorted()[devs.count / 2]
+    let median = devs[devs.count / 2]
+    let arrivalPP = typical / 100 * per100(ts) * 0.5 / 77 * 100   // 50 km trip, 77 kWh battery
+    out.append("Maps' gæt: typisk \(pct(typical)) ved siden af. På en tur på 50 km svarer det til ca. \(DK.num(arrivalPP, 1)) procent batteri ved ankomsten.")
+    if abs(median) >= 3 {
+        out.append(median > 0 ? "Bilen brugte oftest lidt mere strøm end Maps regnede med (ca. \(pct(median)))."
+                              : "Bilen brugte oftest lidt mindre strøm end Maps regnede med (ca. \(pct(median))), så Maps var på den forsigtige side.")
+    } else {
+        out.append("Maps gætter hverken systematisk for højt eller for lavt.")
+    }
+    let recent = Array(ts.suffix(10)), older = Array(ts.dropLast(10))
+    if older.count >= 5 {
+        func typ(_ xs: [Trip]) -> Double { let d = xs.map { abs($0.vsMaps - 1) * 100 }.sorted(); return d[d.count / 2] }
+        out.append("De seneste 10 ture ramte Maps typisk \(pct(typ(recent))) ved siden af, mod \(pct(typ(older))) før.")
+    }
+
+    // Temperature and speed: average consumption per group (km-weighted), only groups with >= 2 trips.
+    func groups(_ name: String, _ unit: String, _ key: (Trip) -> Double?, _ edges: [(String, ClosedRange<Double>)]) {
+        var parts: [String] = []
+        for (label, r) in edges {
+            let g = ts.filter { key($0).map { r.contains($0) } ?? false }
+            if g.count >= 2 { parts.append("\(label): \(DK.num(per100(g), 1)) kWh/100 km (\(g.count) ture)") }
+        }
+        if parts.count >= 2 { out.append("Forbrug efter \(name): " + parts.joined(separator: "; ") + ".") }
+    }
+    groups("temperatur", "°C", \.tempC, [("under 0 °C", -40...(-0.01)), ("0–5 °C", 0...4.99), ("5–10 °C", 5...9.99), ("over 10 °C", 10...45)])
+    groups("fart", "km/t", \.avgKmh, [("bytrafik under 50 km/t", 0...49.9), ("blandet 50–70 km/t", 50...69.9), ("motorvej over 70 km/t", 70...200)])
+    let cold = ts.filter { $0.cold == true }, warm = ts.filter { $0.cold != true }
+    if cold.count >= 2, warm.count >= 2 {
+        out.append("Ture fra kold bil (holdt stille over en time): \(DK.num(per100(cold), 1)) kWh/100 km, mod \(DK.num(per100(warm), 1)) fra varm bil.")
+    }
+    return out.joined(separator: "\n")
 }
 
 /// A chart card with an expand button; the expanded version is shown full screen.

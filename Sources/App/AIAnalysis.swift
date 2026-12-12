@@ -18,9 +18,9 @@ import FoundationModels
 @available(iOS 26.0, *)
 @Generable
 struct AIAnalysisResult {
-    @Guide(description: "Én kort sætning på dansk med det vigtigste fund.")
+    @Guide(description: "Én kort, letforståelig sætning på dansk med det vigtigste fund, uden fagord.")
     var headline: String
-    @Guide(description: "3 til 5 fund om mønstre i data, vigtigste først.", .count(3...5))
+    @Guide(description: "2 til 4 fund fra data, vigtigste først. Kun fund, der står i data.", .count(2...4))
     var points: [AIAnalysisPoint]
     @Guide(description: "Én eller to sætninger på dansk: hvad betyder det for ejeren i praksis.")
     var conclusion: String
@@ -33,7 +33,7 @@ struct AIAnalysisPoint {
     var topic: AIAnalysisTopic
     @Guide(description: "Overskrift på dansk, højst 6 ord.")
     var title: String
-    @Guide(description: "Forklaring på dansk, 1-2 sætninger, med de vigtigste tal.")
+    @Guide(description: "Forklaring på almindeligt dansk, 1-2 korte sætninger, med højst to tal.")
     var detail: String
 }
 
@@ -61,12 +61,12 @@ final class ChartAnalyst {
     var problem: String?
 
     static let instructions = """
-    Du analyserer kørselsdata fra en elbil (VW ID.3) for ejeren. Skriv på dansk, kort og konkret. \
-    Brug kun tallene i data, og opfind ikke tal. Forbrug er i kWh pr. 100 km. "Maps" er det \
-    forbrug, Apple Maps fik at vide; "afvigelse" er hvor meget mere (+) eller mindre (-) bilen \
-    brugte end Maps regnede med. Beskriv mønstre (temperatur, fart, turlængde, tid) i stedet for \
-    at gennemgå ture én for én; nævn en enkelt tur kun som eksempel. Sig ærligt, når der er for \
-    få ture til at konkludere. Brug ikke markdown.
+    Du forklarer ejeren af en elbil (VW ID.3), hvordan bilen bruger strøm, og hvor godt Apple Maps \
+    gætter batteriet ved ankomst. Skriv på almindeligt, letforståeligt dansk til en bilist, ikke en \
+    ingeniør. Brug KUN fundene i data, og tilføj ingen tal eller ture, der ikke står der. Undgå \
+    fagord som "afvigelse", "kalibrering" og "datasæt": skriv fx "brugte 4 % mere strøm, end Maps \
+    regnede med". Sig hvad det betyder i praksis, fx hvor mange procent batteri det er ved ankomsten. \
+    Når et fund viser, at noget er godt, så sig det. Brug ikke markdown.
     """
 
     /// Whether the on-device model can be used right now, with a reason when not.
@@ -115,7 +115,7 @@ final class ChartAnalyst {
         defer { running = false }
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
-            let prompt = "Spørgsmål: \(question)\n\nData (én tur pr. linje, ældste først):\n\(data)"
+            let prompt = "Spørgsmål: \(question)\n\nFund (allerede regnet ud):\n\(data)"
             do {
                 let session = LanguageModelSession(instructions: Self.instructions)
                 let r = try await session.respond(to: prompt, generating: AIAnalysisResult.self).content
