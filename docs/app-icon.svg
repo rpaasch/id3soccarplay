@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#1FC7C9"/>
+      <stop offset="0.55" stop-color="#0E8FA8"/>
+      <stop offset="1" stop-color="#0A3F5C"/>
+    </linearGradient>
+    <linearGradient id="road" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="pin" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E6F7F8"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#22D3A6"/>
+      <stop offset="1" stop-color="#0B9A8C"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#032A3D" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <!-- soft glow behind the pin -->
+  <circle cx="512" cy="400" r="330" fill="#FFFFFF" opacity="0.07"/>
+  <!-- road in perspective, curving into the distance -->
+  <path d="M 300 1024 C 380 860, 470 760, 500 640 L 524 640 C 560 760, 660 860, 760 1024 Z" fill="url(#road)"/>
+  <!-- centre dashes -->
+  <g fill="#0E8FA8" opacity="0.9">
+    <path d="M 522 1024 L 538 1024 L 532 950 L 520 950 Z"/>
+    <path d="M 517 900 L 529 900 L 525 840 L 515 840 Z"/>
+    <path d="M 513 800 L 522 800 L 519 755 L 512 755 Z"/>
+    <path d="M 510 722 L 517 722 L 515 690 L 509 690 Z"/>
+  </g>
+  <!-- map pin -->
+  <g filter="url(#shadow)">
+    <path d="M 512 650 C 512 650, 300 450, 300 330 A 212 212 0 1 1 724 330 C 724 450, 512 650, 512 650 Z" fill="url(#pin)"/>
+  </g>
+  <!-- lightning bolt -->
+  <path d="M 540 190 L 420 360 L 500 360 L 470 480 L 600 300 L 516 300 Z" fill="url(#bolt)"/>
+</svg>
