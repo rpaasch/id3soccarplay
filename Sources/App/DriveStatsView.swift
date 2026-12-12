@@ -588,11 +588,19 @@ private struct FactTile: View {
         .accessibilityHint(flipped ? "Vend tilbage" : "Vis historien bag tallet")
     }
 
+    /// Turns over in one direction: to edge-on (90°), swap sides while invisible, then on from
+    /// the other edge (-90° → 0°) while the height springs to fit. (Build 309-311 turned back
+    /// the way it came, which looked like a door swinging out and back.)
     private func turn() {
-        withAnimation(.easeIn(duration: 0.16)) { angle = 90 } completion: {
-            withAnimation(.spring(duration: 0.4, bounce: 0.25)) {
-                flipped.toggle()
-                angle = 0
+        withAnimation(.easeIn(duration: 0.17)) { angle = 90 } completion: {
+            var still = Transaction()
+            still.disablesAnimations = true
+            withTransaction(still) { angle = -90 }
+            DispatchQueue.main.async {
+                withAnimation(.spring(duration: 0.45, bounce: 0.3)) {
+                    flipped.toggle()
+                    angle = 0
+                }
             }
         }
     }
