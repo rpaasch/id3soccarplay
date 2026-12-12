@@ -357,6 +357,10 @@ struct TripCard: View {
     /// Shared bar scale (kWh/100 km) so trips can be compared with each other.
     let scale: Double
 
+    /// Under 20 km the battery's whole-percent steps make the comparison noise (a 6 km trip read
+    /// +117 %, 10 Dec): only what was used is shown, without Maps, badge or colour.
+    private var short: Bool { trip.km < 20 }
+
     private var tint: Color {
         guard trip.isCounted else { return .gray }
         switch trip.vsMaps {
@@ -369,8 +373,8 @@ struct TripCard: View {
 
     private var verdict: String {
         guard trip.isCounted else {
-            return trip.km < 20
-                ? "For kort til at tælle med"
+            return short
+                ? "For kort til at sammenligne med Maps"
                 : "Tæller ikke med – målingen ser forkert ud"
         }
         let pct = Int(((trip.vsMaps - 1) * 100).rounded())
@@ -391,11 +395,13 @@ struct TripCard: View {
                         .font(.fig(.caption)).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text((trip.vsMaps >= 1 ? "+" : "−") + DK.num(abs(trip.vsMaps - 1) * 100, 0) + " %")
-                    .font(.fig(.subheadline, .bold)).monospacedDigit()
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(tint.opacity(0.15), in: Capsule())
-                    .foregroundStyle(tint)
+                if !short {
+                    Text((trip.vsMaps >= 1 ? "+" : "−") + DK.num(abs(trip.vsMaps - 1) * 100, 0) + " %")
+                        .font(.fig(.subheadline, .bold)).monospacedDigit()
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(tint.opacity(0.15), in: Capsule())
+                        .foregroundStyle(tint)
+                }
             }
 
             ViewThatFits(in: .horizontal) {
@@ -409,7 +415,7 @@ struct TripCard: View {
 
             VStack(spacing: 6) {
                 bar("Brugte", trip.kwhPer100, trip.isCounted ? .primary : .secondary)
-                bar("Maps", trip.mapsValue, .teal)
+                if !short { bar("Maps", trip.mapsValue, .teal) }
             }
             .padding(.top, 2)
 

@@ -318,14 +318,15 @@ struct ContentView: View {
                 AnalysisPanel(question: "Giv et overblik over mine ture: forbrug, hvor godt Maps rammer, og hvad der påvirker forbruget mest.",
                               data: tripsDigest(trips.sorted { $0.start < $1.start }), allowsOwnQuestion: true)
                 let shown = Array(trips.prefix(20))
-                let scale = (shown.flatMap { [$0.kwhPer100, $0.mapsValue] }.max() ?? 30) * 1.05
+                // Short trips' noisy values (up to ~40) would squeeze every other card's bars.
+                let scale = (shown.filter { $0.km >= 20 }.flatMap { [$0.kwhPer100, $0.mapsValue] }.max() ?? 30) * 1.05
                 let days = groupedByDay(shown)
                 ForEach(days) { group in
                     HStack {
                         Text(group.day).font(.fig(.title3, .bold))
                         Spacer()
                         if group.id == days.first?.id {
-                            InfoButton(text: "Brugte = kWh pr. 100 km ud fra batteriets fald. Maps = det forbrug, Maps fik for samme fart og temperatur, med den kalibrering der gjaldt da. Ture under 20 km tæller ikke med, fordi batteriet kun melder hele procent.")
+                            InfoButton(text: "Brugte = kWh pr. 100 km ud fra batteriets fald. Maps = det forbrug, Maps fik for samme fart og temperatur, med den kalibrering der gjaldt da. Ture under 20 km sammenlignes ikke med Maps og tæller ikke med, fordi batteriet kun melder hele procent: på få km bliver forskellen tilfældig.")
                         }
                     }
                     .padding(.top, 6)
