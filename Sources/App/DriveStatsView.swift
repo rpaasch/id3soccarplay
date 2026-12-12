@@ -351,12 +351,18 @@ struct DriveStatsView: View {
             let years = 40_075 / (km / spanDays) / 365
             out.append(Fact(symbol: "globe.europe.africa.fill", value: "\(DK.num(km / 40_075 * 100, 0)) %", caption: "af vejen rundt om Jorden",
                             detail: "Jordens omkreds er 40.075 km. I dit tempo er du hele vejen rundt om \(DK.num(years, 1)) år."))
-        } else if km >= 10 {
-            let years = 40_075 / (km / spanDays) / 365
-            out.append(Fact(symbol: "map.fill", value: km >= 400 ? "\(DK.num(km / 400, 1)) ×" : "\(DK.num(km / 400 * 100, 0)) %",
-                            caption: "af turen Skagen–Gedser (400 km)",
-                            detail: "Fortsætter du i samme tempo, har du kørt Jorden rundt (40.075 km) om \(DK.num(years, 0)) år."))
         }
+        if km >= 10 {
+            let ms = km / 299_792.458 * 1000
+            out.append(Fact(symbol: "light.beacon.max.fill", value: "\(DK.num(ms, 1)) ms", caption: "tog dine km med lysets hastighed",
+                            detail: "\(DK.num(km, 0)) km ved 299.792 km i sekundet. Du brugte \(DK.num(sec / 3600, 0)) timer."))
+            let snailYears = km / 0.05 / 24 / 365   // garden snail ~0.05 km/h
+            out.append(Fact(symbol: "tortoise.fill", value: "\(DK.num(snailYears, snailYears < 10 ? 1 : 0)) år", caption: "for en havesnegl at kravle dine km",
+                            detail: "\(DK.num(km, 0)) km ved ca. 0,05 km/t – døgnet rundt, uden at sove."))
+        }
+        // A full battery (77 kWh) as potential energy: h = E / (m g), car ~1,850 kg.
+        out.append(Fact(symbol: "arrow.up.to.line", value: "\(DK.num(77 * 3.6e6 / (1850 * 9.81) / 1000, 0)) km", caption: "op i luften kunne et fuldt batteri løfte bilen",
+                        detail: "77 kWh = 277 millioner joule. Det løfter 1.850 kg ca. 15 km lodret – næsten dobbelt så højt som Mount Everest."))
         if let l = es.max(by: { $0.km < $1.km }) {
             let min = Int((l.end.timeIntervalSince(l.start) / 60).rounded())
             out.append(Fact(symbol: "arrow.up.right", value: "\(DK.num(l.km, 1)) km", caption: "længste tur, \(date(l.start))",
@@ -439,8 +445,18 @@ struct DriveStatsView: View {
                 out.append(Fact(symbol: "banknote.fill", value: "\(DK.num(saved, 0)) kr.", caption: "sparet mod en benzinbil",
                                 detail: "Strøm \(DK.num(kwh * 2.5, 0)) kr. (\(DK.num(kwh, 0)) kWh à 2,50) mod benzin \(DK.num(liters * 13.5, 0)) kr. (\(DK.num(liters, 0)) l à 13,50) på \(DK.num(tkm, 0)) km."))
             }
-            out.append(Fact(symbol: "iphone.gen3", value: DK.num(kwh * 1000 / 15, 0), caption: "iPhone-opladninger af strøm",
-                            detail: "\(DK.num(kwh, 0)) kWh à 15 Wh pr. opladning. Eller strøm til et dansk hus i \(DK.num(kwh / 11, 0)) dage."))
+            // Petrol holds ~8.9 kWh per litre; most of it becomes heat in an engine.
+            let petrolKwh = liters * 8.9
+            if petrolKwh > kwh * 1.5 {
+                out.append(Fact(symbol: "flame.circle.fill", value: "\(DK.num(petrolKwh / kwh, 1)) ×", caption: "så meget energi ville en benzinbil bruge",
+                                detail: "\(DK.num(liters, 0)) l benzin rummer \(DK.num(petrolKwh, 0)) kWh (8,9 kWh pr. liter). ID.3'en brugte \(DK.num(kwh, 0)) kWh. Resten bliver til varme i motoren."))
+            }
+            let bikeHours = kwh / 0.1   // a fit person pedals ~100 W for hours
+            out.append(Fact(symbol: "figure.indoor.cycle", value: bikeHours >= 48 ? "\(DK.num(bikeHours / 24, 0)) døgn" : "\(DK.num(bikeHours, 0)) t",
+                            caption: "i træk på motionscykel for at lave strømmen",
+                            detail: "\(DK.num(kwh, 0)) kWh ved 100 W, som en motionist kan holde i timevis – uden søvn og pauser."))
+            out.append(Fact(symbol: "takeoutbag.and.cup.and.straw.fill", value: DK.num(kwh * 860 / 550, 0), caption: "burgere i ren energi",
+                            detail: "1 kWh er 860 kcal; en burger ca. 550 kcal. Så meget energi har bilen brugt på \(DK.num(tkm, 0)) km."))
         }
         if km >= 20 {
             let liters = km * Self.petrolPer100 / 100
