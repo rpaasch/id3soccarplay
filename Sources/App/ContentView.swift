@@ -23,6 +23,7 @@ struct ContentView: View {
     @State private var entries: [LogEntry] = []
     /// Set → the share sheet opens with exactly this file (sheet(item:) avoids the empty first sheet).
     @State private var exportFile: ExportFile?
+    @State private var mapTrip: Trip?
     @State private var logSentAt: Date?
     @State private var siriStatus = "unknown"
     @State private var trips: [Trip] = []
@@ -59,6 +60,7 @@ struct ContentView: View {
         .onAppear { reload(); Task { await refreshLive() } }
         .task { await liveLoop() }
         .sheet(item: $exportFile) { file in ShareSheet(items: [file.url]) }
+        .sheet(item: $mapTrip) { t in TripMapSheet(trip: t) }
     }
 
     private func noteWindow(_ size: CGSize) {
@@ -330,7 +332,13 @@ struct ContentView: View {
                         }
                     }
                     .padding(.top, 6)
-                    ForEach(group.trips) { TripCard(trip: $0, scale: scale) }
+                    ForEach(group.trips) { t in
+                        TripCard(trip: t, scale: scale)
+                            .contentShape(Rectangle())
+                            .onTapGesture { mapTrip = t }
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityHint("Vis ruten på kort")
+                    }
                 }
             }
         }
