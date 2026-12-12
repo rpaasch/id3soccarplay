@@ -550,27 +550,35 @@ private struct FactTile: View {
     let fact: DriveStatsView.Fact
     let showRoute: (UUID) -> Void
     @State private var flipped = false
+    /// Turn angle: 0 = flat; the tile turns to 90° (edge on), swaps sides and turns back.
+    @State private var angle = 0.0
 
     var body: some View {
-        // The front sets the size; the back fits inside it (shrinking its text if needed). With
-        // both in a ZStack the hidden back made the tile as tall as its longest story (12 Dec).
-        front
-            .opacity(flipped ? 0 : 1)
-            .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
-            .overlay(alignment: .topLeading) {
-                back.opacity(flipped ? 1 : 0)
-                    .rotation3DEffect(.degrees(180), axis: (x: 0, y: 1, z: 0))
-            }
+        // Only the side that shows is laid out, so the tile grows to fit the story when turned
+        // over and shrinks again on the way back (the size change animates with the turn).
+        Group {
+            if flipped { back } else { front }
+        }
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
         .padding(10)
         .background(flipped ? Color.teal.opacity(0.14) : Color(.tertiarySystemGroupedBackground),
                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .rotation3DEffect(.degrees(flipped ? 180 : 0), axis: (x: 0, y: 1, z: 0), perspective: 0.6)
+        .rotation3DEffect(.degrees(angle), axis: (x: 0, y: 1, z: 0), perspective: 0.6)
         .contentShape(Rectangle())
-        .onTapGesture { withAnimation(.spring(duration: 0.5, bounce: 0.25)) { flipped.toggle() } }
+        .onTapGesture { turn() }
         .sensoryFeedback(.selection, trigger: flipped)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
         .accessibilityHint(flipped ? "Vend tilbage" : "Vis historien bag tallet")
+    }
+
+    private func turn() {
+        withAnimation(.easeIn(duration: 0.16)) { angle = 90 } completion: {
+            withAnimation(.spring(duration: 0.4, bounce: 0.25)) {
+                flipped.toggle()
+                angle = 0
+            }
+        }
     }
 
     private var front: some View {
@@ -590,7 +598,7 @@ private struct FactTile: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(fact.detail.isEmpty ? fact.caption : fact.detail)
                 .font(.fig(.caption))
-                .minimumScaleFactor(0.6)
+                .fixedSize(horizontal: false, vertical: true)
             if let id = fact.entryID {
                 Button { showRoute(id) } label: {
                     Label("Vis ruten", systemImage: "map").font(.fig(.caption, .semibold))
