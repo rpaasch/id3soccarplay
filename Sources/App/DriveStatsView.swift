@@ -441,7 +441,7 @@ struct DriveStatsView: View {
         if km >= 20 {
             let liters = km * 5.5 / 100
             out.append(Fact(symbol: "leaf.fill", value: "\(DK.num(liters * 2.3, 0)) kg", caption: "CO₂ en benzinbil ville udlede",
-                            detail: "\(DK.num(liters, 0)) l benzin ved 5,5 l/100 km og 2,3 kg CO₂ pr. liter. Strømmen har også et CO₂-aftryk, men kun en brøkdel."))
+                            detail: "Regnet som \(DK.num(liters, 0)) l benzin (5,5 l pr. 100 km) à 2,3 kg CO₂ pr. liter. Strømmens egen udledning er ikke trukket fra: den afhænger af, hvornår og hvor den er produceret."))
         }
         let work = es.filter(\.business).map(\.km).reduce(0, +)
         if work > 0, km > 0 {
