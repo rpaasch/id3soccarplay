@@ -121,6 +121,12 @@ jobs:
           fi
           base64 --decode < "$RUNNER_TEMP/sign/bundle.b64" > "$RUNNER_TEMP/sign/bundle.tgz"
           tar -xzf "$RUNNER_TEMP/sign/bundle.tgz" -C "$RUNNER_TEMP/sign"
+          # The team id comes from the profile (delivered by the Worker over OIDC), so it is never
+          # written in the public repository. Masked here, before any later step can print it
+          # (the certificate import lists "Apple Distribution: <name> (<team>)").
+          TEAM_ID="$(security cms -D -i "$RUNNER_TEMP/sign/id3.mobileprovision" | plutil -extract TeamIdentifier.0 raw -)"
+          echo "::add-mask::$TEAM_ID"
+          echo "TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
           ls -1 "$RUNNER_TEMP/sign"
 
       - name: Create keychain and import certificate
@@ -145,11 +151,6 @@ jobs:
           mkdir -p "$DEST"
           cp "$PROF" "$DEST/$UUID.mobileprovision"
           echo "Installed profile $UUID"
-          # The team id comes from the profile (delivered by the Worker over OIDC),
-          # so it is never written in the public repository, and is masked in the log.
-          TEAM_ID="$(security cms -D -i "$PROF" | plutil -extract TeamIdentifier.0 raw -)"
-          echo "::add-mask::$TEAM_ID"
-          echo "TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
 
       - name: Generate project
         run: xcodegen generate
