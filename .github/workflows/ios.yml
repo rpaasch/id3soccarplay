@@ -71,7 +71,6 @@ jobs:
       contents: read
       id-token: write
     env:
-      TEAM_ID: XY6GZ256WA
       PROFILE_NAME: ID3 Ad Hoc
       APP_BUNDLE_ID: com.porsche.one
       EXT_BUNDLE_ID: com.porsche.one.extension
@@ -146,6 +145,11 @@ jobs:
           mkdir -p "$DEST"
           cp "$PROF" "$DEST/$UUID.mobileprovision"
           echo "Installed profile $UUID"
+          # The team id comes from the profile (delivered by the Worker over OIDC),
+          # so it is never written in the public repository, and is masked in the log.
+          TEAM_ID="$(security cms -D -i "$PROF" | plutil -extract TeamIdentifier.0 raw -)"
+          echo "::add-mask::$TEAM_ID"
+          echo "TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
 
       - name: Generate project
         run: xcodegen generate

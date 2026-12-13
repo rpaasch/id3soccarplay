@@ -19,11 +19,14 @@ import Foundation
 /// `$(AppIdentifierPrefix)` is supplied by the system at runtime, so the code
 /// uses the bare group and lets the keychain resolve the team prefix.
 enum SharedConfig {
-    /// Full keychain access group, including the team prefix. The Ad Hoc profile
-    /// grants `XY6GZ256WA.*`, and both app and extension request
-    /// `$(AppIdentifierPrefix)com.porsche.one.shared` in their entitlements, so
-    /// the runtime access group is the team id + that group.
-    static let keychainAccessGroup = "XY6GZ256WA.com.porsche.one.shared"
+    /// Full keychain access group, including the team prefix. App, extension and widget request
+    /// `$(AppIdentifierPrefix)com.porsche.one.shared` in their entitlements; the same prefix is
+    /// written into each Info.plist at signing time (`AppIdentifierPrefix`), so the team id never
+    /// has to appear in the source.
+    static let keychainAccessGroup: String = {
+        let prefix = Bundle.main.object(forInfoDictionaryKey: "AppIdentifierPrefix") as? String ?? ""
+        return prefix + "com.porsche.one.shared"
+    }()
     static let logService = "com.porsche.one.log"
     /// Per process (app, extension, widget each keep their own ring buffer).
     /// Entries are stored compactly (no id), so 4,000 fit where 1,500 did (4 Dec: a day's driving
